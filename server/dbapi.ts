@@ -7,7 +7,7 @@ import {
   jsonValue, monotonicNow, NOW, timestampEq,
 } from "./dialect";
 
-const COLLECTION = /^[a-z0-9_-]{1,64}$/;
+export const COLLECTION = /^[a-z0-9_-]{1,64}$/;
 
 interface DocRow {
   id: string;

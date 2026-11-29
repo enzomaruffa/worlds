@@ -3,12 +3,23 @@
 // Auth: in prod the gateway handles it (Cloudflare Access service token via
 // `worlds login`); in dev there is no auth. The adapter lives behind authHeaders().
 
-import { readdir, stat } from "node:fs/promises";
-import { join, basename, resolve } from "node:path";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { join, basename, resolve, dirname } from "node:path";
 import { homedir, tmpdir } from "node:os";
 
 const API = process.env.WORLDS_URL ?? "http://worlds.localhost:8420";
 const CREDS = join(homedir(), ".worlds", "credentials.json");
+
+async function readCreds(): Promise<Record<string, unknown>> {
+  return Bun.file(CREDS).json().catch(() => ({}));
+}
+
+// Merged, so the Access credentials and the bearer token live side by side.
+async function saveCreds(patch: Record<string, unknown>): Promise<void> {
+  await mkdir(dirname(CREDS), { recursive: true });
+  await writeFile(CREDS, `${JSON.stringify({ ...(await readCreds()), ...patch }, null, 2)}\n`, { mode: 0o600 });
+  await chmod(CREDS, 0o600);
+}
 
 async function authHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = { "x-worlds-csrf": "1" };
@@ -23,6 +34,7 @@ async function authHeaders(): Promise<Record<string, string>> {
       headers["cf-access-client-id"] = creds.cf_access_client_id;
       headers["cf-access-client-secret"] = creds.cf_access_client_secret;
     }
+    if (typeof creds.token === "string" && creds.token) headers.authorization = `Bearer ${creds.token}`;
   } catch {
     /* dev mode or not logged in; the server will say so */
   }
@@ -34,8 +46,11 @@ function fail(msg: string): never {
   process.exit(1);
 }
 
-async function api(method: string, path: string, body?: FormData): Promise<Record<string, unknown>> {
-  const res = await fetch(`${API}${path}`, { method, headers: await authHeaders(), body }).catch((e) =>
+async function api(method: string, path: string, body?: FormData | Record<string, unknown>): Promise<Record<string, unknown>> {
+  const headers = await authHeaders();
+  const isJson = body !== undefined && !(body instanceof FormData);
+  if (isJson) headers["content-type"] = "application/json";
+  const res = await fetch(`${API}${path}`, { method, headers, body: isJson ? JSON.stringify(body) : body }).catch((e) =>
     fail(`cannot reach ${API} (${e.message}) — is the server up?`),
   );
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -119,7 +134,13 @@ async function cmdDelete(siteArg?: string, flag?: string): Promise<void> {
   console.log(`✓ deleted ${out.site} — the name is free again`);
 }
 
-async function cmdLogin(): Promise<void> {
+async function cmdLogin(token?: string): Promise<void> {
+  if (token !== undefined) {
+    if (!/^wt_[0-9a-f]{16}_[A-Za-z0-9_-]{43}$/.test(token)) fail("that doesn't look like a Worlds token (wt_…)");
+    await saveCreds({ token });
+    console.log(`✓ token saved to ${CREDS} — every command now sends it`);
+    return;
+  }
   if (API.includes("localhost") || API.includes("127.0.0.1")) {
     console.log(`✓ local dev (${API}) — no login needed; you are dev@localhost`);
     return;
@@ -133,7 +154,7 @@ async function cmdLogin(): Promise<void> {
     if (!Bun.spawnSync([cf, "access", "token", `-app=${API}`]).stdout.toString().trim()) {
       fail("signed in, but couldn't mint an Access token — check the app URL");
     }
-    await Bun.write(CREDS, `${JSON.stringify({ mode: "cloudflared", app: API }, null, 2)}\n`);
+    await saveCreds({ mode: "cloudflared", app: API });
     console.log(`✓ logged in — cloudflared holds the token; \`worlds deploy\` will use it automatically`);
     return;
   }
@@ -145,6 +166,63 @@ or create an Access service token and save it:
   EOF`);
 }
 
+interface TokenItem {
+  id: string;
+  kind: string;
+  label: string;
+  site: string | null;
+  collections: string[];
+  ops: string[];
+  expires_at: string | null;
+  revoked_at: string | null;
+  last_used_at: string | null;
+}
+
+function option(name: string): string | undefined {
+  const argv = process.argv;
+  const i = argv.indexOf(`--${name}`);
+  return i >= 0 ? argv[i + 1] : undefined;
+}
+
+const csv = (v: string | undefined): string[] => (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+
+async function cmdToken(sub?: string, id?: string): Promise<void> {
+  if (sub === "list") {
+    const items = (await api("GET", "/api/v1/admin/tokens")).items as TokenItem[];
+    if (!items.length) return console.log("no tokens yet — `worlds token create --site <s> …` makes a writer token");
+    for (const t of items) {
+      const state = t.revoked_at ? "revoked" : t.expires_at && Date.parse(t.expires_at) <= Date.now() ? "expired" : "active";
+      const scope = t.kind === "writer" ? `${t.site} [${t.collections.join(",")}] (${t.ops.join(",")})` : "";
+      console.log(`${t.id}  ${t.kind.padEnd(6)}  ${state.padEnd(7)}  ${t.label}  ${scope}`.trimEnd());
+    }
+    return;
+  }
+  if (sub === "create") {
+    const site = option("site");
+    const collections = csv(option("collections"));
+    const ops = csv(option("ops"));
+    if (!site || !collections.length || !ops.length) fail("usage: worlds token create --site <s> --collections a,b --ops create,upsert [--label l] [--expires-days n]");
+    const days = option("expires-days");
+    const out = await api("POST", "/api/v1/admin/tokens", {
+      label: option("label") ?? `${site} writer`,
+      site,
+      collections,
+      ops,
+      ...(days !== undefined ? { expires_days: Number(days) } : {}),
+    });
+    console.log(`✓ writer token ${out.id} for ${site} — shown once, store it now:`);
+    console.log(out.token);
+    return;
+  }
+  if (sub === "revoke") {
+    if (!id) fail("usage: worlds token revoke <id>");
+    const out = await api("DELETE", `/api/v1/admin/tokens/${encodeURIComponent(id)}`);
+    console.log(`✓ revoked ${out.id}`);
+    return;
+  }
+  fail("usage: worlds token list | create --site <s> --collections a,b --ops create,upsert | revoke <id>");
+}
+
 const [cmd, arg, flag] = process.argv.slice(2);
 switch (cmd) {
   case "init": await cmdInit(arg); break;
@@ -152,7 +230,8 @@ switch (cmd) {
   case "delete": await cmdDelete(arg, flag); break;
   case "list": await cmdList(); break;
   case "open": await cmdOpen(arg); break;
-  case "login": await cmdLogin(); break;
+  case "login": await cmdLogin(arg === "--token" ? (flag ?? "") : undefined); break;
+  case "token": await cmdToken(arg, flag); break;
   default:
     console.log(`worlds — deploy a folder, get a website
 
@@ -162,6 +241,11 @@ switch (cmd) {
   worlds list            all worlds
   worlds delete <site> --yes   remove a site you own — files, uploads, data, documents
   worlds login           CLI auth setup
+  worlds login --token <wt_…>   save an owner token (sent with every command)
+  worlds token list      your API tokens
+  worlds token create --site <s> --collections a,b --ops create,upsert [--label l] [--expires-days n]
+                         a writer token for a site you own (printed once)
+  worlds token revoke <id>      revoke one of your tokens
 
 server: ${API} (override with WORLDS_URL)`);
 }

@@ -29,6 +29,16 @@ New stuff is always additive. `/worlds.js` is an evergreen alias; `/v1/worlds.js
 Errors are always `{error: {code, message, retry_after?}}` from a fixed registry.
 Your site will work in five years without a rebuild. That's the whole deal.
 
+## API tokens
+
+Scripts and the CLI can act without a browser cookie by sending `Authorization: Bearer wt_…`. A request with a bearer is judged on the token alone: a bad, revoked or expired token is `401 unauthorized`, even when a valid cookie rides along.
+
+- **Owner tokens** act as one person, like a signed-in session. Only an operator with shell access mints them (`bun server/admin.ts token create-owner --email <e> --label <l>`). Save one with `worlds login --token <wt_…>`.
+- **Writer tokens** are scoped to one site, a list of collections and a list of ops (`read`, `create`, `upsert`, `patch`, `delete`). They never act as a person, so `/api/v1/me`, deploys and `worlds.db` refuse them with `401`. Create one for a site you own with `worlds token create --site <s> --collections a,b --ops create,upsert`.
+- **Admin actions** (`/api/v1/admin/tokens`: list, create a writer, revoke) need an owner token. A cookie session gets `403 forbidden`, so a site's own JavaScript can never call them.
+
+A token is shown once, when it is created. The server keeps only its SHA-256.
+
 ## Caching
 
 Everything a site serves is `private`, so only the viewer's browser caches it, never a shared proxy.

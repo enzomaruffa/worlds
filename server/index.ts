@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { config } from "./config";
 import { WorldsError, asWorldsError, json, jsonError } from "./errors";
-import { identityFrom, requireCsrf } from "./identity";
+import { bearerToken, identityFrom, requireCsrf } from "./identity";
+import { authenticate, handleAdminTokens } from "./tokens";
 import { store } from "./blobstore";
 import { initDb, sql, requireDb, onDbReady } from "./db";
 import { handleDeploy, handleDeployFolder, SITE_NAME } from "./deploy";
@@ -169,6 +170,7 @@ async function api(req: Request, url: URL, site: string): Promise<Response> {
     const s = await getSite(site);
     return json({ name: site, url: siteUrl(site), status: s?.status ?? "live" });
   }
+  if (p[0] === "admin" && p[1] === "tokens") return handleAdminTokens(req, p.slice(2));
   if (p[0] === "deploy" && method === "POST") return handleDeploy(req);
   if (p[0] === "deploy-folder" && method === "POST") return handleDeployFolder(req);
 
@@ -394,16 +396,22 @@ const server = Bun.serve<SocketData, never>({
       // Built-in sign-in routes (google mode).
       if (url.pathname.startsWith("/auth/")) return await handleAuth(req, url.pathname);
 
+      const bearer = health ? null : await authenticate(req);
+
       // Sign-in wall: in google mode, gate everything but auth + health. HTML
       // navigations bounce to Google sign-in (on the base origin, so the cookie
       // is base-domain-scoped and covers every world); other requests get 401.
       if (config.authMode === "google" && !config.dev) {
-        const session = sessionFrom(req);
+        // A bearer is the whole credential: a bad one is refused, never retried as a cookie.
+        if (!health && bearerToken(req) !== null && !bearer) {
+          return jsonError(new WorldsError("unauthorized", "invalid, expired or revoked token"));
+        }
+        const session = bearer ? null : sessionFrom(req);
         // The screenshot browser runs the deployed site's own JS, so its session can only look.
         if (session?.snapshot && (unsafe || url.pathname === "/api/v1/socket")) {
           return jsonError(new WorldsError("forbidden", "screenshot sessions are read-only"));
         }
-        if (!health && !session) {
+        if (!health && !bearer && !session) {
           // headless screenshot bot: a valid render token → brief snapshot session, then
           // redirect to the clean URL so the captured page (and its API calls) are authed.
           if (validRenderToken(url.searchParams.get("__render"))) {
