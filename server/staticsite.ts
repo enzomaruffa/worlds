@@ -1,59 +1,25 @@
 import { join } from "node:path";
-import { store, type Stored } from "./blobstore";
+import { store } from "./blobstore";
+import { serveStored } from "./serve";
 import { spaFallback } from "./sites";
 
 // Caching: code/text (html/js/css/…) gets `no-cache` (revalidate every load) so
-// overwrite-deploys propagate INSTANTLY; a CONTENT-HASH ETag keeps that cheap —
-// unchanged bytes 304 even across redeploys, so nothing re-downloads (e.g. the
-// 1.3MB vendored three.js). Binary media (rarely changes) gets a real max-age.
+// overwrite-deploys propagate INSTANTLY; the ETag keeps that cheap — unchanged
+// bytes 304 even across redeploys. Binary media (rarely changes) gets a real max-age.
+// Everything is `private`: sites sit behind sign-in, so no shared cache may keep them.
 // NOTE: Cloudflare's Browser-Cache-TTL can rewrite a max-age but respects no-cache.
 const CODE = /\.(js|mjs|css|json|svg|txt|md|map|xml|webmanifest)$/i;
 function cacheControl(path: string): string {
   // Vendored deps (e.g. three.js under /vendor/) are content-stable → cache long.
-  if (path.includes("/vendor/")) return "public, max-age=86400";
+  if (path.includes("/vendor/")) return "private, max-age=86400";
   // Pages: revalidate. (Cloudflare treats no-cache HTML as dynamic and passes it through.)
-  if (path.endsWith("/") || /\.html?$/i.test(path)) return "no-cache";
+  if (path.endsWith("/") || /\.(html?|wasm)$/i.test(path)) return "private, no-cache";
   // App code: Cloudflare edge-caches static extensions (.js/.css) even when the origin
   // says no-cache, rewriting browser TTL to hours. It DOES honor no-store, so use that
   // for code so overwrite-deploys are always instant (re-fetch is cheap; files are small).
-  if (CODE.test(path)) return "no-store";
+  if (CODE.test(path)) return "private, no-store";
   // Binary media (images/models/audio/fonts): stable, cacheable.
-  return "public, max-age=3600";
-}
-
-// Content-hash ETags, memoized by (size,mtime) so the hash is computed once per
-// file version. Re-readable bodies (BunFile/Blob) hash their bytes; streams fall
-// back to size+mtime (still correct, just re-downloads unchanged files on redeploy).
-const etagCache = new Map<string, { mtime: number; size: number; etag: string }>();
-async function etagFor(key: string, st: Stored): Promise<string> {
-  const c = etagCache.get(key);
-  if (c && c.mtime === st.mtime && c.size === st.size) return c.etag;
-  let etag = `"${st.size.toString(16)}-${Math.floor(st.mtime / 1000).toString(16)}"`;
-  const body = st.body as { arrayBuffer?: () => Promise<ArrayBuffer> };
-  if (typeof body.arrayBuffer === "function") {
-    try {
-      etag = `"${Bun.hash(await body.arrayBuffer()).toString(16)}"`;
-    } catch {
-      /* keep the size+mtime fallback */
-    }
-  }
-  etagCache.set(key, { mtime: st.mtime, size: st.size, etag });
-  return etag;
-}
-
-async function respond(req: Request, site: string, path: string, st: Stored): Promise<Response> {
-  const etag = await etagFor(`${site}:${path}`, st);
-  const res = new Response(st.body, { headers: { etag, "cache-control": cacheControl(path) } });
-  return checkEtag(req, res);
-}
-
-function checkEtag(req: Request, res: Response): Response {
-  const inm = req.headers.get("if-none-match");
-  const etag = res.headers.get("etag");
-  if (inm && etag && inm === etag) {
-    return new Response(null, { status: 304, headers: { etag } });
-  }
-  return res;
+  return "private, max-age=3600";
 }
 
 export async function serveSite(req: Request, site: string, pathname: string): Promise<Response | null> {
@@ -62,7 +28,7 @@ export async function serveSite(req: Request, site: string, pathname: string): P
 
   const tryServe = async (p: string): Promise<Response | null> => {
     const st = await store.readSite(site, p);
-    return st ? await respond(req, site, p, st) : null;
+    return st ? await serveStored(req, st, { cacheControl: cacheControl(p) }) : null;
   };
 
   let res = await tryServe(path);

@@ -80,7 +80,7 @@ describe("hosting", () => {
 
     const page = await req("GET", "/", { site: S1 });
     expect(await page.text()).toContain("v1");
-    expect(page.headers.get("cache-control")).toBe("no-cache");
+    expect(page.headers.get("cache-control")).toBe("private, no-cache");
     expect(page.headers.get("etag")).toBeTruthy();
 
     await deploy(S1, { "index.html": "<h1>v2</h1>" });
@@ -127,6 +127,31 @@ describe("hosting", () => {
     const ids = meta.categories.map((c: { id: string }) => c.id);
     expect(ids).toEqual(["games", "work", "tools", "experiments", "misc"]);
     for (const c of meta.categories) expect(c.color).toMatch(/^#[0-9a-f]{6}$/);
+  });
+
+  test("site files are privately cached by type and answer Range", async () => {
+    const site = `${S1}-cc`;
+    const res = await deploy(site, {
+      "index.html": "<h1>cc</h1>",
+      "app.js": "console.log(1)",
+      "pic.png": "0123456789abcdef",
+    });
+    expect(res.status).toBe(200);
+    const cc = async (path: string) => (await req("GET", path, { site })).headers.get("cache-control");
+    expect(await cc("/")).toBe("private, no-cache");
+    expect(await cc("/index.html")).toBe("private, no-cache");
+    expect(await cc("/app.js")).toBe("private, no-store");
+    expect(await cc("/pic.png")).toBe("private, max-age=3600");
+
+    const part = await req("GET", "/pic.png", { site, headers: { range: "bytes=4-7" } });
+    expect(part.status).toBe(206);
+    expect(part.headers.get("content-range")).toBe("bytes 4-7/16");
+    expect(part.headers.get("accept-ranges")).toBe("bytes");
+    expect(await part.text()).toBe("4567");
+    const head = await req("HEAD", "/pic.png", { site });
+    expect(head.headers.get("content-length")).toBe("16");
+    expect(await head.text()).toBe("");
+    expect((await req("GET", "/pic.png", { site, headers: { range: "bytes=99-" } })).status).toBe(416);
   });
 
   test("etag revalidation returns 304", async () => {
@@ -412,6 +437,15 @@ describe("uploads", () => {
 
     const served = await req("GET", `/u/${S1}/note.txt`);
     expect(await served.text()).toBe("hello bytes");
+    expect(served.headers.get("cache-control")).toBe("private, max-age=60");
+    expect(served.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+
+    const part = await req("GET", `/u/${S1}/note.txt`, { headers: { range: "bytes=-5" } });
+    expect(part.status).toBe(206);
+    expect(part.headers.get("content-range")).toBe("bytes 6-10/11");
+    expect(await part.text()).toBe("bytes");
+    const unchanged = await req("GET", `/u/${S1}/note.txt`, { headers: { "if-none-match": served.headers.get("etag")! } });
+    expect(unchanged.status).toBe(304);
 
     const list = await (await req("GET", "/api/v1/uploads")).json();
     expect(list.items.map((f: { name: string }) => f.name)).toContain("note.txt");
@@ -465,7 +499,9 @@ describe("platform surfaces", () => {
   });
 
   test("universe entries carry seeded layout", async () => {
-    const u = await (await req("GET", "/api/v1/universe", { site: "home" })).json();
+    const res = await req("GET", "/api/v1/universe", { site: "home" });
+    expect(res.headers.get("cache-control")).toBe("private, max-age=30");
+    const u = await res.json();
     const t1 = u.items.find((s: { name: string }) => s.name === S1);
     expect(t1.universe.seed).toBeGreaterThan(0);
     expect(t1.universe.pos.length).toBe(3);

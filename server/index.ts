@@ -411,7 +411,7 @@ const server = Bun.serve<SocketData, never>({
 
       if (url.pathname.startsWith("/u/")) {
         const [, , uSite, ...rest] = url.pathname.split("/");
-        if (uSite && rest.length) return await uploads.serveUpload(uSite, rest.join("/"));
+        if (uSite && rest.length) return await uploads.serveUpload(req, uSite, rest.join("/"));
       }
 
       // A creator's public profile + the worlds they've shipped. The handle is
