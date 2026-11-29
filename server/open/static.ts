@@ -41,3 +41,15 @@ export async function serveOpenSdk(req: Request, url: URL): Promise<Response | n
   if (url.pathname === "/v1/worlds.js") return serveSdk("worlds.js", true);
   return null;
 }
+
+// /sites/<old/path>/… → /sites/<site>/… for sites that used to live under another path.
+export async function redirectOldPath(req: Request, url: URL): Promise<Response | null> {
+  if (req.method !== "GET" && req.method !== "HEAD") return null;
+  for (const [from, to] of config.openRedirects) {
+    const prefix = `/sites/${from}`;
+    if (url.pathname !== prefix && !url.pathname.startsWith(`${prefix}/`)) continue;
+    const rest = url.pathname.slice(prefix.length).replace(/^\//, "");
+    return new Response(null, { status: 301, headers: { location: `/sites/${to}/${rest}${url.search}` } });
+  }
+  return null;
+}

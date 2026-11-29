@@ -25,6 +25,18 @@ function hostName(raw: string | undefined): string | null {
   return h || null;
 }
 
+function openRedirects(raw: string | undefined): [string, string][] {
+  const out: [string, string][] = [];
+  for (const pair of (raw ?? "").split(",").map((p) => p.trim()).filter(Boolean)) {
+    const [from, to] = pair.split("=").map((p) => p.trim().replace(/^\/+|\/+$/g, ""));
+    if (!from || !to || !/^[a-z0-9][a-z0-9._/-]*$/.test(from) || from.includes("..") || !/^[a-z0-9-]+$/.test(to)) {
+      throw new Error(`WORLDS_OPEN_REDIRECTS: "${pair}" must look like old/path=site`);
+    }
+    out.push([from, to]);
+  }
+  return out;
+}
+
 function openOrigin(raw: string | undefined, host: string | null): string | null {
   if (!host) return null;
   if (!raw) return `https://${host}`;
@@ -89,6 +101,8 @@ export const config = {
   // Unset means there is no open origin.
   openHost: OPEN_HOST,
   openOrigin: openOrigin(process.env.WORLDS_OPEN_ORIGIN, OPEN_HOST),
+  // `old/path=site,…`: /sites/old/path/… on the open origin answers 301 to /sites/site/….
+  openRedirects: openRedirects(process.env.WORLDS_OPEN_REDIRECTS),
   // HMAC key for the session cookie — MUST be set to a random value in production.
   // `||` so a present-but-empty var takes the dev value and trips the guard below.
   sessionSecret: process.env.WORLDS_SESSION_SECRET || DEV_SESSION_SECRET,
