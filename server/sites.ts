@@ -129,6 +129,7 @@ export function publicSite(s: SiteRow) {
     created_at: s.created_at,
     updated_at: s.updated_at,
     screenshot_url: s.screenshot ?? null,
+    visibility: s.visibility,
   };
 }
 
