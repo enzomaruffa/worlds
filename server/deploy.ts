@@ -10,7 +10,7 @@ import { allowDeploy } from "./ratelimit";
 import { postDeploy } from "./postdeploy";
 import { parseManifestPolicies } from "./policies";
 
-const SITE_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+export const SITE_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
 // Ownership: the first uploader owns a site; only the owner can overwrite it
 // (basic maintainer model). New sites are open to anyone.

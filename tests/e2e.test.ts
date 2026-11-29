@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
 import { mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,6 +30,13 @@ function req(method: string, path: string, opts: { body?: unknown; form?: FormDa
     body = JSON.stringify(opts.body);
   }
   return fetch(`${BASE}${path}`, { method, headers, body });
+}
+
+// The server's token format: one HMAC key per token type, derived from the session secret.
+function sealAs(secret: string, typ: string, obj: object): string {
+  const key = createHmac("sha256", secret).update(`worlds/v2/${typ}`).digest();
+  const payload = Buffer.from(JSON.stringify({ ...obj, typ })).toString("base64url");
+  return `${payload}.${createHmac("sha256", key).update(payload).digest("hex")}`;
 }
 
 async function bundle(files: Record<string, string>): Promise<Blob> {
@@ -954,9 +962,7 @@ describe("auth (google mode)", () => {
   let gdir: string;
 
   function session(email: string): string {
-    const payload = Buffer.from(JSON.stringify({ email, name: "Tester", picture: "", exp: Date.now() + 3_600_000 })).toString("base64url");
-    const sig = new Bun.CryptoHasher("sha256", SECRET).update(payload).digest("hex");
-    return `world_session=${payload}.${sig}`;
+    return `world_session=${sealAs(SECRET, "session", { email, name: "Tester", picture: "", exp: Date.now() + 3_600_000 })}`;
   }
 
   beforeAll(async () => {
@@ -1000,6 +1006,23 @@ describe("auth (google mode)", () => {
   test("a tampered session is rejected", async () => {
     const res = await fetch(`${GBASE}/api/v1/me`, { headers: { cookie: `${session("tester@example.com")}TAMPER` } });
     expect(res.status).toBe(401);
+  });
+  test("subdomain mode scopes the session cookie to the base domain", async () => {
+    const res = await fetch(`${GBASE}/auth/logout`, { redirect: "manual" });
+    expect(res.headers.get("set-cookie")).toContain("Domain=.worlds.localhost");
+  });
+  test("a valid session is found behind a stale cookie of the same name", async () => {
+    const stale = sealAs("an-old-secret", "session", { email: "x@example.com", exp: Date.now() + 3_600_000 });
+    const res = await fetch(`${GBASE}/api/v1/me`, { headers: { cookie: `world_session=${stale}; ${session("tester@example.com")}` } });
+    expect(res.status).toBe(200);
+  });
+  test("an unknown host is 404, its health checks are not", async () => {
+    const res = await fetch(`${GBASE}/`, { headers: { host: "evil.example", accept: "text/html", cookie: session("tester@example.com") }, redirect: "manual" });
+    expect(res.status).toBe(404);
+    expect((await fetch(`${GBASE}/healthz`, { headers: { host: "evil.example" } })).status).toBe(200);
+    // subdomains of the base domain are sites in subdomain mode
+    const sub = await fetch(`${GBASE}/api/v1/me`, { headers: { host: "a-site.worlds.localhost", cookie: session("tester@example.com") } });
+    expect(sub.status).toBe(200);
   });
 });
 
@@ -1124,6 +1147,25 @@ describe("path routing (WORLDS_ROUTING=path)", () => {
     expect(after).toBe(before + 1);
   });
 
+  test("a page never takes its site from ?site= or x-worlds-site", async () => {
+    const evil = "<svg onload=alert(1)>";
+    const viaQuery = await fetch(`${PB}/x?site=${encodeURIComponent(evil)}`);
+    expect(viaQuery.status).toBe(404);
+    expect(await viaQuery.text()).not.toContain("<svg");
+    const viaHeader = await fetch(`${PB}/x`, { headers: { "x-worlds-site": evil } });
+    expect(viaHeader.status).toBe(404);
+    expect(await viaHeader.text()).not.toContain("<svg");
+    // naming a real site still serves the homepage, not that site's files
+    expect(await (await fetch(`${PB}/?site=${SITE}`)).text()).not.toContain(`path ${SITE}`);
+    expect(await (await fetch(`${PB}/`, { headers: { "x-worlds-site": SITE } })).text()).not.toContain(`path ${SITE}`);
+  });
+  test("an invalid /app/<site> name is a 404 with the name escaped", async () => {
+    const res = await fetch(`${PB}/app/Bad'Name"/`);
+    expect(res.status).toBe(404);
+    const html = await res.text();
+    expect(html).not.toContain(`Bad'Name"`);
+  });
+
   test("uploads round-trip on the shared origin", async () => {
     const form = new FormData();
     form.set("file", new Blob(["path bytes"], { type: "text/plain" }), "p.txt");
@@ -1132,6 +1174,174 @@ describe("path routing (WORLDS_ROUTING=path)", () => {
     })).json();
     expect(put.url).toBe(`/u/${SITE}/p.txt`);
     expect(await (await fetch(`${PB}${put.url}`)).text()).toBe("path bytes");
+  });
+});
+
+describe("security (google + path routing, the prod shape)", () => {
+  const SPORT = 9900 + Math.floor(Math.random() * 90);
+  const SB = `http://localhost:${SPORT}`;
+  const HOST = "worlds.example.test";
+  const OWN = `https://${HOST}`;
+  const EVIL = "https://evil.example.test";
+  const SECRET = "sec-secret";
+  const SITE = `${S1}-sec`;
+  let sproc: ReturnType<typeof Bun.spawn>;
+  let sdir: string;
+
+  const exp = () => Date.now() + 3_600_000;
+  const cookie = (email = "tester@example.com") =>
+    `world_session=${sealAs(SECRET, "session", { email, name: "Tester", picture: "", exp: exp() })}`;
+  const at = (path: string, init: RequestInit & { headers?: Record<string, string> } = {}) =>
+    fetch(`${SB}${path}`, { redirect: "manual", ...init, headers: { host: HOST, ...(init.headers ?? {}) } });
+  const rpc = (headers: Record<string, string>, body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} })) =>
+    at("/mcp", { method: "POST", headers: { cookie: cookie(), ...headers }, body });
+
+  function wsOpens(headers: Record<string, string>): Promise<boolean> {
+    return new Promise((resolve) => {
+      const ws = new WebSocket(`ws://localhost:${SPORT}/api/v1/socket`, { protocols: ["worlds.v1"], headers } as never);
+      const done = (v: boolean) => { clearTimeout(timer); resolve(v); };
+      const timer = setTimeout(() => { ws.close(); resolve(false); }, 3000);
+      ws.onopen = () => { done(true); ws.close(); };
+      ws.onerror = () => done(false);
+      ws.onclose = () => done(false);
+    });
+  }
+
+  beforeAll(async () => {
+    sdir = await mkdtemp(join(tmpdir(), "worlds-sec-"));
+    sproc = Bun.spawn(["bun", "server/index.ts"], {
+      cwd: new URL("..", import.meta.url).pathname,
+      env: { ...process.env, WORLDS_PORT: String(SPORT), WORLDS_DATA_DIR: sdir, WORLDS_DEV: "0", WORLDS_AUTH: "google", WORLDS_ROUTING: "path",
+             WORLDS_BASE_DOMAIN: HOST, WORLDS_PUBLIC_ORIGIN: OWN, WORLDS_SESSION_SECRET: SECRET,
+             GOOGLE_CLIENT_ID: "test-client.apps.googleusercontent.com", GOOGLE_CLIENT_SECRET: "test-secret",
+             WORLDS_DISABLE_WORKERS: "1", WORLDS_SEED: "0" },
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    for (let i = 0; i < 60; i++) {
+      try { if ((await fetch(`${SB}/healthz`)).ok) break; } catch { /* booting */ }
+      await Bun.sleep(100);
+    }
+    const form = new FormData();
+    form.set("site", SITE);
+    form.set("bundle", await bundle({ "index.html": `<h1>secret ${SITE}</h1>` }), "bundle.tgz");
+    const res = await at("/api/v1/deploy", { method: "POST", headers: { cookie: cookie(), "x-worlds-csrf": "1" }, body: form });
+    if (res.status !== 200) throw new Error(`deploy failed: ${res.status} ${await res.text()}`);
+  });
+  afterAll(async () => { sproc?.kill(); await rm(sdir, { recursive: true, force: true }); });
+
+  test("a session serves the site; no cookie bounces to sign-in", async () => {
+    expect(await (await at(`/app/${SITE}/`, { headers: { cookie: cookie() } })).text()).toContain(`secret ${SITE}`);
+    const anon = await at(`/app/${SITE}/`, { headers: { accept: "text/html" } });
+    expect(anon.status).toBe(302);
+    expect(anon.headers.get("location")).toContain("/auth/login");
+  });
+
+  async function rejectedAsSession(token: string) {
+    const page = await at(`/app/${SITE}/`, { headers: { cookie: `world_session=${token}`, accept: "text/html" } });
+    expect(page.status).toBe(302);
+    expect(page.headers.get("location")).toContain("/auth/login");
+    expect(await page.text()).not.toContain(SITE);
+    expect((await at("/api/v1/me", { headers: { cookie: `world_session=${token}` } })).status).toBe(401);
+  }
+
+  test("a sign-in state token is not a session", async () => {
+    const login = await at("/auth/login?rd=/");
+    const state = new URL(login.headers.get("location")!).searchParams.get("state")!;
+    expect(state).toBeTruthy();
+    await rejectedAsSession(state);
+  });
+  test("a render token is not a session", async () => {
+    await rejectedAsSession(sealAs(SECRET, "render", { render: true, exp: exp() }));
+  });
+  test("a token sealed for another type with a session's fields is not a session", async () => {
+    await rejectedAsSession(sealAs(SECRET, "state", { email: "tester@example.com", name: "", picture: "", rd: "/", exp: exp() }));
+  });
+  test("a session token without an email is not a session", async () => {
+    await rejectedAsSession(sealAs(SECRET, "session", { email: 42, exp: exp() }));
+  });
+
+  test("the screenshot render token still yields a snapshot session, only under its own cookie", async () => {
+    const render = sealAs(SECRET, "render", { render: true, exp: exp() });
+    const hop = await fetch(`${SB}/app/${SITE}/?__render=${render}`, { redirect: "manual" }); // Host: localhost, like the worker
+    expect(hop.status).toBe(302);
+    const set = hop.headers.get("set-cookie")!;
+    expect(set).not.toContain("Domain=");
+    const snap = set.split(";")[0]!;
+    const [name, value] = [snap.slice(0, snap.indexOf("=")), snap.slice(snap.indexOf("=") + 1)];
+    expect(name).not.toBe("world_session");
+
+    const page = await fetch(`${SB}/app/${SITE}/`, { headers: { cookie: snap } });
+    expect(await page.text()).toContain(`secret ${SITE}`);
+    const me = await (await fetch(`${SB}/api/v1/me`, { headers: { cookie: snap } })).json();
+    expect(me.email).toBe("snapshot@worlds.local");
+    // the browser it runs in sends its own loopback Origin on writes and socket upgrades
+    const write = await fetch(`${SB}/api/v1/db/shots`, {
+      method: "POST",
+      headers: { cookie: snap, origin: SB, "x-worlds-csrf": "1", "x-worlds-site": SITE, "content-type": "application/json" },
+      body: JSON.stringify({ ok: 1 }),
+    });
+    expect(write.status).toBe(200);
+    expect(await wsOpens({ cookie: snap, origin: SB })).toBe(true);
+
+    await rejectedAsSession(value);
+  });
+
+  test("the path-mode session cookie is host-only", async () => {
+    const res = await at("/auth/logout");
+    const set = res.headers.get("set-cookie")!;
+    expect(set).toContain("world_session=");
+    expect(set).not.toContain("Domain=");
+  });
+
+  test("an unknown host is 404, its health checks are not", async () => {
+    expect((await at("/", { headers: { host: "evil.example", cookie: cookie() } })).status).toBe(404);
+    expect((await at("/api/v1/me", { headers: { host: `x.${HOST}`, cookie: cookie() } })).status).toBe(404);
+    expect((await at("/auth/login", { headers: { host: "evil.example" } })).status).toBe(404);
+    expect((await at("/healthz", { headers: { host: "evil.example" } })).status).toBe(200);
+    expect((await at("/readyz", { headers: { host: "evil.example" } })).status).toBe(200);
+    expect((await at("/api/v1/me", { headers: { host: `${HOST.toUpperCase()}.:443`, cookie: cookie() } })).status).toBe(200);
+  });
+
+  test("a socket upgrade from a foreign Origin is refused", async () => {
+    expect(await wsOpens({ host: HOST, cookie: cookie(), origin: "https://evil.enzomaruffa.dev" })).toBe(false);
+    expect((await at("/api/v1/socket", { headers: { cookie: cookie(), origin: EVIL } })).status).toBe(403);
+    expect(await wsOpens({ host: HOST, cookie: cookie(), origin: OWN })).toBe(true);
+    expect(await wsOpens({ host: HOST, cookie: cookie() })).toBe(true);
+  });
+
+  test("/mcp refuses a foreign Origin and a non-JSON body", async () => {
+    expect((await rpc({ origin: EVIL, "content-type": "application/json" })).status).toBe(403);
+    const deploy = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "deploy_site", arguments: { name: `${SITE}-csrf`, files: { "index.html": "pwned" } } } });
+    const plain = await rpc({ "content-type": "text/plain" }, deploy);
+    expect([403, 415]).toContain(plain.status);
+    expect((await at(`/app/${SITE}-csrf/`, { headers: { cookie: cookie() } })).status).toBe(404);
+    const ok = await rpc({ origin: OWN, "content-type": "application/json" });
+    expect(ok.status).toBe(200);
+    expect((await ok.json()).result.tools.length).toBeGreaterThan(0);
+    expect((await rpc({ "content-type": "application/json; charset=utf-8" })).status).toBe(200);
+  });
+
+  test("API writes refuse a foreign Origin; the SDK-shaped call works", async () => {
+    const write = (origin: string) => at("/api/v1/db/x", {
+      method: "POST",
+      headers: { cookie: cookie(), origin, "x-worlds-csrf": "1", "x-worlds-site": SITE, "content-type": "application/json" },
+      body: JSON.stringify({ v: 1 }),
+    });
+    const evil = await write(EVIL);
+    expect(evil.status).toBe(403);
+    expect((await evil.json()).error.code).toBe("forbidden");
+    expect((await write("null")).status).toBe(403);
+    expect((await write(OWN)).status).toBe(200);
+    const list = await (await at("/api/v1/db/x", { headers: { cookie: cookie(), "x-worlds-site": SITE } })).json();
+    expect(list.items.length).toBe(1);
+  });
+
+  test("a cross-site sign-in post is refused, a same-origin one reaches the handler", async () => {
+    const post = (origin: string) =>
+      at("/auth/google", { method: "POST", headers: { origin, "content-type": "application/json" }, body: "{}" });
+    expect((await post("https://evil.enzomaruffa.dev")).status).toBe(403);
+    expect((await post(OWN)).status).toBe(400);
   });
 });
 
