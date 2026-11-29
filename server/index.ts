@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { config } from "./config";
+import { config, LIMITS } from "./config";
 import { WorldsError, asWorldsError, json, jsonError } from "./errors";
 import { bearerToken, identityFrom, requireCsrf } from "./identity";
 import { authenticate, handleAdminTokens } from "./tokens";
@@ -18,6 +18,7 @@ import * as connect from "./connect";
 import { universe, universeEntry, creator } from "./universe";
 import { resolveProfile, updateProfile, overlayCreators } from "./profile";
 import { handleMcp } from "./mcp";
+import { handleAssets, startStagingSweep } from "./assets";
 import { handleAuth, sessionFrom, validRenderToken, snapshotSetCookie } from "./auth";
 import { seedWorlds } from "./seed";
 import { isContributor } from "./ownership";
@@ -26,6 +27,7 @@ import { timestampKeysetBefore } from "./dialect";
 import { bareHost, foreignOrigin, isLoopback } from "./origin";
 
 await store.init();
+startStagingSweep();
 // Registered before initDb so an install that boots ahead of postgres still gets its
 // universe once the connection lands, instead of staying empty until a manual restart.
 onDbReady(seedWorlds);
@@ -171,6 +173,7 @@ async function api(req: Request, url: URL, site: string): Promise<Response> {
     return json({ name: site, url: siteUrl(site), status: s?.status ?? "live" });
   }
   if (p[0] === "admin" && p[1] === "tokens") return handleAdminTokens(req, p.slice(2));
+  if (p[0] === "assets") return handleAssets(req, p.slice(1));
   if (p[0] === "deploy" && method === "POST") return handleDeploy(req);
   if (p[0] === "deploy-folder" && method === "POST") return handleDeployFolder(req);
 
@@ -365,6 +368,8 @@ async function api(req: Request, url: URL, site: string): Promise<Response> {
 
 const server = Bun.serve<SocketData, never>({
   port: config.port,
+  // The largest body accepted (a full deploy bundle) plus its multipart framing.
+  maxRequestBodySize: Math.max(LIMITS.deployBytes, LIMITS.assetChunkBytes) + 16 * 1024 * 1024,
   async fetch(req, srv) {
     try {
       const url = new URL(req.url);

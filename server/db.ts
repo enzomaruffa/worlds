@@ -171,6 +171,16 @@ async function migratePostgres(): Promise<void> {
       last_used_at timestamptz
     )`;
   await sql`CREATE INDEX IF NOT EXISTS tokens_owner ON tokens (owner_email, created_at DESC)`;
+  // Large files a site serves beside its bundle (assets.ts); the bytes live in the BlobStore.
+  await sql`
+    CREATE TABLE IF NOT EXISTS assets (
+      site       text NOT NULL,
+      path       text NOT NULL,
+      size       bigint NOT NULL,
+      sha256     text NOT NULL,
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (site, path)
+    )`;
   // Collaborative documents (docs.ts): one snapshot per doc plus the log of committed
   // updates since it, per epoch.
   await sql`
@@ -297,6 +307,15 @@ async function migrateSqlite(): Promise<void> {
       last_used_at TEXT
     )`);
   await sql.unsafe(`CREATE INDEX IF NOT EXISTS tokens_owner ON tokens (owner_email, created_at DESC)`);
+  await sql.unsafe(`
+    CREATE TABLE IF NOT EXISTS assets (
+      site       TEXT NOT NULL,
+      path       TEXT NOT NULL,
+      size       INTEGER NOT NULL,
+      sha256     TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (${NOW}),
+      PRIMARY KEY (site, path)
+    )`);
   await sql.unsafe(`
     CREATE TABLE IF NOT EXISTS docs (
       site         TEXT NOT NULL,

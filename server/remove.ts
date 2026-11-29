@@ -6,6 +6,7 @@ import { sql, requireDb, emitChange } from "./db";
 import { getSite } from "./sites";
 import { deleteDoc, listDocs } from "./docs";
 import { requireDeployer, requireSiteOwner } from "./ownership";
+import { discardSiteUploads } from "./assets";
 
 export async function deleteSite(name: string, who: Identity): Promise<{ deleted: true; site: string }> {
   requireDb();
@@ -18,6 +19,9 @@ export async function deleteSite(name: string, who: Identity): Promise<{ deleted
   // Live rooms first, so a subscriber is told the document is gone instead of keeping a copy.
   for (const d of await listDocs(name)) await deleteDoc(name, d.name);
   await store.removeSite(name);
+  await store.removeSiteAssets(name);
+  await discardSiteUploads(name);
+  await sql`DELETE FROM assets WHERE site = ${name}`;
   await sql`DELETE FROM doc_updates WHERE site = ${name}`;
   await sql`DELETE FROM docs WHERE site = ${name}`;
   await sql`DELETE FROM events WHERE site = ${name}`;
