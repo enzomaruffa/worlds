@@ -102,13 +102,13 @@ const TOOLS: Record<string, Tool> = {
       },
       ["collection"],
     ),
-    async run(args) {
+    async run(args, who) {
       const params = new URLSearchParams();
       if (args.filter) params.set("filter", JSON.stringify(args.filter));
       if (typeof args.sort === "string") params.set("sort", args.sort);
       params.set("limit", String(Math.min(Number(args.limit ?? 50), 100)));
       const site = typeof args.site === "string" && args.site ? args.site : "home";
-      const res = await dbapi.listDocs(site, String(args.collection ?? ""), params);
+      const res = await dbapi.listDocs(site, String(args.collection ?? ""), params, who);
       return res.json();
     },
   },

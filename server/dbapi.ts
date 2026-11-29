@@ -6,6 +6,7 @@ import {
   asText, eqParam, jsonArg, jsonEq, jsonIncrement, jsonMerge, jsonNumber, jsonParam, jsonPath, jsonSize, jsonText,
   jsonValue, monotonicNow, NOW, timestampEq,
 } from "./dialect";
+import { checkIncrementField, checkRuleBody, readableFilter, requireRead, requireWrite } from "./rules";
 
 export const COLLECTION = /^[a-z0-9_-]{1,64}$/;
 
@@ -31,7 +32,7 @@ function checkCollection(c: string): void {
   if (!COLLECTION.test(c)) throw new WorldsError("invalid_request", "bad collection name");
 }
 
-function checkDoc(data: unknown): void {
+function checkDoc(data: unknown): asserts data is Record<string, unknown> {
   if (typeof data !== "object" || data === null || Array.isArray(data)) {
     throw new WorldsError("invalid_request", "document must be a JSON object");
   }
@@ -40,13 +41,16 @@ function checkDoc(data: unknown): void {
   }
 }
 
-async function checkQuotas(site: string, collection: string): Promise<void> {
+async function checkQuotas(site: string, collection: string, maxDocs: number | undefined): Promise<void> {
   const [c] = await sql`
     SELECT count(DISTINCT collection) AS collections,
            count(*) FILTER (WHERE collection = ${collection}) AS docs
     FROM documents WHERE site = ${site}`;
   if (Number(c.docs) >= LIMITS.docsPerCollection) {
     throw new WorldsError("quota_exceeded", `collection has ${LIMITS.docsPerCollection} docs`);
+  }
+  if (maxDocs !== undefined && Number(c.docs) >= maxDocs) {
+    throw new WorldsError("quota_exceeded", `"${collection}" is capped at ${maxDocs} docs`);
   }
   if (Number(c.collections) >= LIMITS.collectionsPerSite && Number(c.docs) === 0) {
     throw new WorldsError("quota_exceeded", `site has ${LIMITS.collectionsPerSite} collections`);
@@ -56,8 +60,10 @@ async function checkQuotas(site: string, collection: string): Promise<void> {
 export async function createDoc(site: string, collection: string, body: unknown, who: Identity) {
   requireDb();
   checkCollection(collection);
+  const rule = await requireWrite(site, collection, who, "create");
   checkDoc(body);
-  await checkQuotas(site, collection);
+  await checkRuleBody(site, collection, rule, body);
+  await checkQuotas(site, collection, rule?.max_docs);
   const id = `doc_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
   const [row] = await sql.unsafe(
     `INSERT INTO documents (site, collection, id, data, created_by)
@@ -70,9 +76,10 @@ export async function createDoc(site: string, collection: string, body: unknown,
   return json(doc);
 }
 
-export async function getDoc(site: string, collection: string, id: string) {
+export async function getDoc(site: string, collection: string, id: string, who: Identity) {
   requireDb();
   checkCollection(collection);
+  await requireRead(site, collection, who);
   const [row] = await sql`
     SELECT id, data, created_by, created_at, updated_at FROM documents
     WHERE site = ${site} AND collection = ${collection} AND id = ${id}`;
@@ -87,10 +94,14 @@ export async function patchDoc(
   body: unknown,
   mode: "merge" | "replace",
   precondition: string | null,
+  who: Identity,
 ) {
   requireDb();
   checkCollection(collection);
+  const rule = await requireWrite(site, collection, who, mode === "merge" ? "patch" : "put");
   checkDoc(body);
+  await checkRuleBody(site, collection, rule, body);
+  const cap = rule?.max_bytes ?? LIMITS.docBytes;
   if (precondition && Number.isNaN(Date.parse(precondition))) {
     throw new WorldsError("invalid_request", "if-unmodified-since-version must be an ISO timestamp");
   }
@@ -108,7 +119,7 @@ export async function patchDoc(
          WHERE site = $1 AND collection = $2 AND id = $3 ${guard}
            AND ${jsonSize(merged)} <= $6
          RETURNING id, data, created_by, created_at, updated_at`,
-        [site, collection, id, precondition, jsonParam(body), LIMITS.docBytes],
+        [site, collection, id, precondition, jsonParam(body), cap],
       )
     : await sql.unsafe(
         `UPDATE documents SET data = ${jsonArg("$5")}, updated_at = ${monotonicNow("updated_at")}
@@ -116,14 +127,14 @@ export async function patchDoc(
          RETURNING id, data, created_by, created_at, updated_at`,
         [site, collection, id, precondition, jsonParam(body)],
       );
-  if (!row) await explainFailedPatch(site, collection, id, precondition);
+  if (!row) await explainFailedPatch(site, collection, id, precondition, rule?.max_bytes);
   const doc = envelope(row as DocRow);
   await emitChange(site, collection, "update", doc);
   return json(doc);
 }
 
 // A patch matched no row for one of three reasons; re-read to say which. Always throws.
-async function explainFailedPatch(site: string, collection: string, id: string, precondition: string | null): Promise<never> {
+async function explainFailedPatch(site: string, collection: string, id: string, precondition: string | null, ruleCap: number | undefined): Promise<never> {
   const [cur] = await sql`
     SELECT id, data, created_by, created_at, updated_at FROM documents
     WHERE site = ${site} AND collection = ${collection} AND id = ${id}`;
@@ -131,18 +142,21 @@ async function explainFailedPatch(site: string, collection: string, id: string, 
   if (precondition && new Date(cur.updated_at).toISOString() !== precondition) {
     throw new WorldsError("conflict", "document changed since read", undefined, { doc: envelope(cur as DocRow) });
   }
+  if (ruleCap !== undefined) throw new WorldsError("invalid_request", `merged document would exceed ${ruleCap} bytes, the limit for "${collection}"`);
   throw new WorldsError("payload_too_large", `merged document would exceed ${LIMITS.docBytes / 1024}KB`);
 }
 
-export async function incrementDoc(site: string, collection: string, id: string, body: unknown) {
+export async function incrementDoc(site: string, collection: string, id: string, body: unknown, who: Identity) {
   requireDb();
   checkCollection(collection);
+  const rule = await requireWrite(site, collection, who, "increment");
   const { field, by = 1 } = (body ?? {}) as { field?: string; by?: number };
   // Number.isFinite, not typeof: NaN and Infinity are numbers that postgres rejects
   // mid-statement, which would surface as a 500 rather than a bad request.
   if (!field || typeof field !== "string" || !/^[\w.-]{1,128}$/.test(field) || !Number.isFinite(by)) {
     throw new WorldsError("invalid_request", "expected {field, by?} with a finite number");
   }
+  checkIncrementField(collection, rule, field);
   // dot paths drill into nested keys, consistent with list/filter (e.g. "score.total")
   const [row] = await sql.unsafe(
     `UPDATE documents
@@ -157,9 +171,10 @@ export async function incrementDoc(site: string, collection: string, id: string,
   return json(doc);
 }
 
-export async function deleteDoc(site: string, collection: string, id: string) {
+export async function deleteDoc(site: string, collection: string, id: string, who: Identity) {
   requireDb();
   checkCollection(collection);
+  await requireWrite(site, collection, who, "delete");
   const rows = await sql`
     DELETE FROM documents
     WHERE site = ${site} AND collection = ${collection} AND id = ${id}
@@ -183,9 +198,10 @@ export function clampLimit(raw: string | null): number {
   return n;
 }
 
-export async function listDocs(site: string, collection: string, params: URLSearchParams) {
+export async function listDocs(site: string, collection: string, params: URLSearchParams, who: Identity) {
   requireDb();
   checkCollection(collection);
+  await requireRead(site, collection, who);
   const limit = clampLimit(params.get("limit"));
   const cursor = params.get("cursor");
   const sort = params.get("sort");
@@ -267,12 +283,15 @@ export async function listDocs(site: string, collection: string, params: URLSear
   return json({ items, next_cursor: next });
 }
 
-export async function listCollections(site: string) {
+export async function listCollections(site: string, who: Identity) {
   requireDb();
+  const readable = await readableFilter(site, who);
   const rows = await sql`
     SELECT collection AS name, count(*) AS docs
     FROM documents WHERE site = ${site}
     GROUP BY collection ORDER BY collection`;
-  const items = rows.map((r: { name: string; docs: unknown }) => ({ name: r.name, docs: Number(r.docs) }));
+  const items = rows
+    .filter((r: { name: string }) => readable(r.name))
+    .map((r: { name: string; docs: unknown }) => ({ name: r.name, docs: Number(r.docs) }));
   return json({ items, next_cursor: null });
 }

@@ -349,8 +349,9 @@ async function initUploads() {
   $("upPut").onclick = async () => {
     const f = $("upFile").files[0];
     if (!f) { show(out, "pick a file first"); return; }
+    const name = `${Date.now()}-${f.name.replace(/[^\w. -]/g, "_")}`.slice(0, 128);
     show(out, `uploading ${f.name} (${f.size} bytes)…`);
-    try { show(out, await worlds.uploads.put(f), "ok"); await refresh(); } catch (e) { fail(out, e); }
+    try { show(out, await worlds.uploads.put(f, { name }), "ok"); await refresh(); } catch (e) { fail(out, e); }
   };
   show(out, "pick a file (≤25MB) and upload it — or refresh the list to see what's here");
   await refresh();

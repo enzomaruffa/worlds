@@ -121,7 +121,7 @@ function entriesOf(value: unknown): [string, unknown][] | null {
   return null;
 }
 
-function checkAttr(path: string, name: string, value: unknown, rule: AttrRule, w: Walk): Violation | null {
+function checkAttr(path: string, name: string, value: unknown, rule: AttrRule, w: Pick<Walk, "refs">): Violation | null {
   const at = `${path} attribute "${name}"`;
   if (value === null || value === undefined) {
     if (rule.nullable || (rule.enum && rule.enum.includes(null))) return null;
@@ -186,6 +186,12 @@ function checkAttr(path: string, name: string, value: unknown, rule: AttrRule, w
       }
       return null;
   }
+}
+
+// One value against one attribute rule, outside a document tree (collection fields).
+export function checkValue(path: string, name: string, value: unknown, rule: AttrRule): { violation: Violation | null; refs: Ref[] } {
+  const w = { refs: [] as Ref[] };
+  return { violation: checkAttr(path, name, value, rule, w), refs: w.refs };
 }
 
 function checkNode(path: string, type: string, attrs: Record<string, unknown>, w: Walk): Violation | null {

@@ -256,22 +256,22 @@ async function api(req: Request, url: URL, site: string): Promise<Response> {
     // Cross-world READS are open by default (?site=other) — writes always stay
     // Host-scoped. Inside the trust boundary hiding reads would be theater.
     const readSite = url.searchParams.get("site") || site;
-    if (p.length === 1 && method === "GET") return dbapi.listCollections(readSite);
+    if (p.length === 1 && method === "GET") return dbapi.listCollections(readSite, who);
     const collection = p[1]!;
     if (p.length === 2) {
       if (method === "POST") return dbapi.createDoc(site, collection, await req.json().catch(() => null), who);
-      if (method === "GET") return dbapi.listDocs(readSite, collection, url.searchParams);
+      if (method === "GET") return dbapi.listDocs(readSite, collection, url.searchParams, who);
     }
     if (p.length === 3) {
       const id = p[2]!;
       const pre = req.headers.get("if-unmodified-since-version");
-      if (method === "GET") return dbapi.getDoc(readSite, collection, id);
-      if (method === "PATCH") return dbapi.patchDoc(site, collection, id, await req.json().catch(() => null), "merge", pre);
-      if (method === "PUT") return dbapi.patchDoc(site, collection, id, await req.json().catch(() => null), "replace", pre);
-      if (method === "DELETE") return dbapi.deleteDoc(site, collection, id);
+      if (method === "GET") return dbapi.getDoc(readSite, collection, id, who);
+      if (method === "PATCH") return dbapi.patchDoc(site, collection, id, await req.json().catch(() => null), "merge", pre, who);
+      if (method === "PUT") return dbapi.patchDoc(site, collection, id, await req.json().catch(() => null), "replace", pre, who);
+      if (method === "DELETE") return dbapi.deleteDoc(site, collection, id, who);
     }
     if (p.length === 4 && p[3] === "increment" && method === "POST") {
-      return dbapi.incrementDoc(site, collection, p[2]!, await req.json().catch(() => null));
+      return dbapi.incrementDoc(site, collection, p[2]!, await req.json().catch(() => null), who);
     }
   }
 

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import * as Y from "yjs";
 import { SQL } from "bun";
 import { Database } from "bun:sqlite";
+import { collectionRule, parseManifestPolicies } from "../server/policies";
 
 // Spins the real server (random port, temp data dir) against the compose
 // Postgres. These double as the seed of the golden contract corpus (Draft B):
@@ -479,6 +480,182 @@ describe("uploads", () => {
     const res = await req("DELETE", `/api/v1/uploads/${encodeURIComponent(`../${S2}/note.txt`)}`);
     expect(res.status).toBe(400);
     expect((await res.json()).error.code).toBe("invalid_request");
+  });
+});
+
+describe("collection rules", () => {
+  const SR = `t-rules-${RUN}`;
+  const SU = `t-rules-up-${RUN}`;
+  const OTHER = { "x-auth-request-email": `other-${RUN}@example.com` };
+  const manifest = {
+    collections: {
+      secret: { read: "owner" },
+      locked: { write: "owner" },
+      keyed: { write: "token" },
+      "guest*": { create_only: true },
+      "guestbook-open": {},
+      "g*": { write: "owner" },
+      typed: { fields: { title: { type: "string", maxLen: 20, plainText: true }, n: { type: "int", min: 0 } } },
+      small: { max_bytes: 50 },
+      capped: { max_docs: 2 },
+    },
+  };
+  const as = (headers?: Record<string, string>) => ({ site: SR, ...(headers ? { headers } : {}) });
+  const code = async (res: Response) => (await res.json()).error?.code;
+
+  beforeAll(async () => {
+    expect((await deploy(SR, { "index.html": "<h1>rules</h1>", ".world.json": JSON.stringify(manifest) })).status).toBe(200);
+    expect((await deploy(SU, { "index.html": "<h1>up</h1>", ".world.json": JSON.stringify({ uploads: { write: "owner" } }) })).status).toBe(200);
+  });
+
+  test("a bad rule fails the deploy and names the key", async () => {
+    for (const [collections, key] of [
+      [{ secret: { read: "everyone" } }, "collections.secret.read"],
+      [{ "a*b": {} }, 'collections."a*b"'],
+      [{ big: { max_bytes: 100_000 } }, "collections.big.max_bytes"],
+      [{ f: { fields: { t: { type: "float" } } } }, "collections.f.fields.t.type"],
+      [{ f: { fields: { t: { plainText: "yes" } } } }, "collections.f.fields.t.plainText"],
+      [{ f: { owner: true } }, "collections.f.owner"],
+    ] as const) {
+      const res = await deploy(`${SR}-bad`, { "index.html": "x", ".world.json": JSON.stringify({ collections }) });
+      expect(res.status).toBe(400);
+      const err = (await res.json()).error;
+      expect(err.code).toBe("invalid_request");
+      expect(err.message).toContain(key);
+    }
+    const res = await deploy(`${SR}-bad`, { "index.html": "x", ".world.json": JSON.stringify({ uploads: { write: "anyone" } }) });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.message).toContain("uploads.write");
+  });
+
+  test("an exact name beats a glob, a longer glob beats a shorter one, and the manifest round-trips", () => {
+    const p = parseManifestPolicies(manifest);
+    expect(collectionRule(p, "guestbook-open")).toEqual({});
+    expect(collectionRule(p, "guestbook")).toEqual({ create_only: true });
+    expect(collectionRule(p, "gx")).toEqual({ write: "owner" });
+    expect(collectionRule(p, "posts")).toBeNull();
+    expect(p.uploads.write).toBe("signed-in");
+    expect(parseManifestPolicies({ ...JSON.parse(JSON.stringify(p)), docs: {} })).toEqual(p);
+  });
+
+  test("read: owner hides documents from non-owners on every read path", async () => {
+    const doc = await (await req("POST", "/api/v1/db/secret", { body: { pin: 1234 }, ...as() })).json();
+    expect((await req("GET", "/api/v1/db/secret", as())).status).toBe(200);
+    expect((await req("GET", `/api/v1/db/secret/${doc.id}`, as())).status).toBe(200);
+    expect((await req("GET", `/api/v1/db/secret?site=${SR}`)).status).toBe(200);
+
+    expect(await code(await req("GET", "/api/v1/db/secret", as(OTHER)))).toBe("forbidden");
+    expect(await code(await req("GET", `/api/v1/db/secret/${doc.id}`, as(OTHER)))).toBe("forbidden");
+    expect(await code(await req("GET", `/api/v1/db/secret?site=${SR}`, { headers: OTHER }))).toBe("forbidden");
+    const listing = await (await req("GET", "/api/v1/db", as(OTHER))).json();
+    expect(listing.items.map((c: { name: string }) => c.name)).not.toContain("secret");
+
+    const query = (headers?: Record<string, string>) =>
+      req("POST", "/mcp", {
+        body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "db_query", arguments: { site: SR, collection: "secret" } } },
+        ...(headers ? { headers } : {}),
+      }).then((r) => r.json());
+    const denied = await query(OTHER);
+    expect(denied.result.isError).toBe(true);
+    expect(denied.result.content[0].text).toContain("contributor");
+    const allowed = await query();
+    expect(allowed.result.isError).toBeFalsy();
+    expect(allowed.result.content[0].text).toContain(doc.id);
+  });
+
+  test("read: owner refuses a non-owner's socket subscription and acks the owner's", async () => {
+    const subscribe = (headers: Record<string, string>) =>
+      new Promise<Record<string, any>>((resolve, reject) => {
+        const ws = new WebSocket(`ws://localhost:${PORT}/api/v1/socket`, { protocols: ["worlds.v1"], headers: { host: `${S1}.worlds.localhost`, ...headers } } as never);
+        const timer = setTimeout(() => reject(new Error("no reply within 3s")), 3000);
+        ws.onopen = () => ws.send(JSON.stringify({ op: "sub", id: "r1", kind: "db", collection: "secret", site: SR }));
+        ws.onmessage = (m) => {
+          const f = JSON.parse(String(m.data));
+          if (f.id === "r1" && (f.op === "ack" || f.op === "error")) {
+            clearTimeout(timer);
+            ws.close();
+            resolve(f);
+          }
+        };
+      });
+    const refused = await subscribe(OTHER);
+    expect(refused.op).toBe("error");
+    expect(refused.error.code).toBe("forbidden");
+    expect((await subscribe({})).op).toBe("ack");
+  });
+
+  test("write: owner and write: token refuse non-owners, and token refuses a cookie owner", async () => {
+    expect(await code(await req("POST", "/api/v1/db/locked", { body: { a: 1 }, ...as(OTHER) }))).toBe("forbidden");
+    const mine = await req("POST", "/api/v1/db/locked", { body: { a: 1 }, ...as() });
+    expect(mine.status).toBe(200);
+    const { id } = await mine.json();
+    expect(await code(await req("PATCH", `/api/v1/db/locked/${id}`, { body: { a: 2 }, ...as(OTHER) }))).toBe("forbidden");
+    expect(await code(await req("POST", `/api/v1/db/locked/${id}/increment`, { body: { field: "a" }, ...as(OTHER) }))).toBe("forbidden");
+    expect(await code(await req("DELETE", `/api/v1/db/locked/${id}`, as(OTHER)))).toBe("forbidden");
+
+    expect(await code(await req("POST", "/api/v1/db/keyed", { body: { a: 1 }, ...as() }))).toBe("forbidden");
+    expect(await code(await req("POST", "/api/v1/db/keyed", { body: { a: 1 }, ...as(OTHER) }))).toBe("forbidden");
+  });
+
+  test("create_only lets a non-owner create but not change; the owner can do both", async () => {
+    const theirs = await req("POST", "/api/v1/db/guestbook", { body: { text: "hi" }, ...as(OTHER) });
+    expect(theirs.status).toBe(200);
+    const { id } = await theirs.json();
+    expect(await code(await req("PATCH", `/api/v1/db/guestbook/${id}`, { body: { text: "edited" }, ...as(OTHER) }))).toBe("forbidden");
+    expect(await code(await req("PUT", `/api/v1/db/guestbook/${id}`, { body: { text: "edited" }, ...as(OTHER) }))).toBe("forbidden");
+    expect(await code(await req("DELETE", `/api/v1/db/guestbook/${id}`, as(OTHER)))).toBe("forbidden");
+    expect((await req("PATCH", `/api/v1/db/guestbook/${id}`, { body: { text: "moderated" }, ...as() })).status).toBe(200);
+    expect((await (await req("DELETE", `/api/v1/db/guestbook/${id}`, as())).json()).deleted).toBe(true);
+
+    // The exact rule wins over both globs; the shorter glob still governs names only it matches.
+    const open = await (await req("POST", "/api/v1/db/guestbook-open", { body: { text: "hi" }, ...as(OTHER) })).json();
+    expect((await req("PATCH", `/api/v1/db/guestbook-open/${open.id}`, { body: { text: "edited" }, ...as(OTHER) })).status).toBe(200);
+    expect(await code(await req("POST", "/api/v1/db/gx", { body: { a: 1 }, ...as(OTHER) }))).toBe("forbidden");
+  });
+
+  test("fields, max_bytes and max_docs each refuse with their own error", async () => {
+    const post = (c: string, body: unknown) => req("POST", `/api/v1/db/${c}`, { body, ...as(OTHER) });
+    expect(await code(await post("typed", { title: 5 }))).toBe("invalid_request");
+    expect(await code(await post("typed", { title: "ok", extra: 1 }))).toBe("invalid_request");
+    expect(await code(await post("typed", { title: "x".repeat(21) }))).toBe("invalid_request");
+    const markup = await post("typed", { title: "<b>hi</b>" });
+    expect(markup.status).toBe(400);
+    expect((await markup.json()).error.message).toContain("plain text");
+    const ok = await post("typed", { title: "ok", n: 1 });
+    expect(ok.status).toBe(200);
+    const { id } = await ok.json();
+    expect(await code(await req("PATCH", `/api/v1/db/typed/${id}`, { body: { n: -1 }, ...as(OTHER) }))).toBe("invalid_request");
+    expect(await code(await req("PUT", `/api/v1/db/typed/${id}`, { body: { nope: 1 }, ...as(OTHER) }))).toBe("invalid_request");
+    expect(await code(await req("POST", `/api/v1/db/typed/${id}/increment`, { body: { field: "nope" }, ...as(OTHER) }))).toBe("invalid_request");
+    expect((await req("PATCH", `/api/v1/db/typed/${id}`, { body: { title: "fine" }, ...as(OTHER) })).status).toBe(200);
+
+    expect(await code(await post("small", { blob: "x".repeat(100) }))).toBe("invalid_request");
+    const small = await (await post("small", { a: "x".repeat(20) })).json();
+    expect(await code(await req("PATCH", `/api/v1/db/small/${small.id}`, { body: { b: "y".repeat(30) }, ...as(OTHER) }))).toBe("invalid_request");
+
+    expect((await post("capped", { i: 1 })).status).toBe(200);
+    expect((await post("capped", { i: 2 })).status).toBe(200);
+    const third = await post("capped", { i: 3 });
+    expect(third.status).toBe(429);
+    expect(await code(third)).toBe("quota_exceeded");
+  });
+
+  test("uploads: only a contributor deletes or replaces; new names follow uploads.write", async () => {
+    const put = (site: string, name: string, headers?: Record<string, string>) => {
+      const form = new FormData();
+      form.set("file", new Blob([name], { type: "text/plain" }), name);
+      return req("POST", "/api/v1/uploads", { form, site, ...(headers ? { headers } : {}) });
+    };
+    expect((await put(SR, "mine.txt")).status).toBe(200);
+    expect((await put(SR, "theirs.txt", OTHER)).status).toBe(200);
+    expect(await code(await put(SR, "mine.txt", OTHER))).toBe("forbidden");
+    expect(await code(await put(SR, "theirs.txt", OTHER))).toBe("forbidden");
+    expect(await code(await req("DELETE", "/api/v1/uploads/mine.txt", as(OTHER)))).toBe("forbidden");
+    expect((await put(SR, "mine.txt")).status).toBe(200);
+    expect((await (await req("DELETE", "/api/v1/uploads/theirs.txt", as())).json()).deleted).toBe(true);
+
+    expect(await code(await put(SU, "new.txt", OTHER))).toBe("forbidden");
+    expect((await put(SU, "new.txt")).status).toBe(200);
   });
 });
 

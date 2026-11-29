@@ -95,6 +95,9 @@ await worlds.uploads.list();
 await worlds.uploads.delete("photo.jpg");
 ```
 
+Deleting a file, or putting over an existing name, is for the site's owner and contributors;
+anyone else gets `forbidden`. `.world.json` `uploads` can limit new files too (see the quickstart).
+
 ## Documents — `worlds.doc`
 
 One **server-held collaborative document** per name: a CRDT document the server keeps the

@@ -2,13 +2,15 @@ import { LIMITS } from "./config";
 import { WorldsError, json } from "./errors";
 import { store } from "./blobstore";
 import { serveStored } from "./serve";
-import { identityFrom, requireCsrf } from "./identity";
+import { identityFrom, requireCsrf, type Identity } from "./identity";
+import { sitePolicies } from "./policies";
+import { contributes } from "./rules";
 
 const UPLOAD_NAME = /^[\w][\w. -]{0,127}$/;
 
 export async function putUpload(req: Request, site: string): Promise<Response> {
   requireCsrf(req);
-  identityFrom(req);
+  const who = identityFrom(req);
   const form = await req.formData().catch(() => {
     throw new WorldsError("invalid_request", "expected multipart form data");
   });
@@ -21,6 +23,7 @@ export async function putUpload(req: Request, site: string): Promise<Response> {
   if (!UPLOAD_NAME.test(name) || name.includes("..")) {
     throw new WorldsError("invalid_request", "bad upload name");
   }
+  await requireUploadWrite(site, name, who);
   const used = await store.uploadsBytes(site);
   if (used + file.size > LIMITS.uploadsPerSiteBytes) {
     throw new WorldsError("quota_exceeded", "site upload quota (1GB) reached");
@@ -44,9 +47,18 @@ export async function listUploads(site: string): Promise<Response> {
 
 export async function deleteUpload(req: Request, site: string, name: string): Promise<Response> {
   requireCsrf(req);
-  identityFrom(req);
-  const deleted = await store.deleteUpload(site, decodeName(name));
+  const who = identityFrom(req);
+  const decoded = decodeName(name);
+  if (!(await contributes(site, who))) throw new WorldsError("forbidden", "only a site contributor may delete uploads");
+  const deleted = await store.deleteUpload(site, decoded);
   return json({ deleted, name });
+}
+
+async function requireUploadWrite(site: string, name: string, who: Identity): Promise<void> {
+  const ownerOnly = (await sitePolicies(site)).uploads.write === "owner";
+  if (!ownerOnly && !(await store.readUpload(site, name))) return;
+  if (await contributes(site, who)) return;
+  throw new WorldsError("forbidden", ownerOnly ? "only a site contributor may upload here" : `only a site contributor may replace "${name}"`);
 }
 
 export async function serveUpload(req: Request, site: string, name: string): Promise<Response> {
