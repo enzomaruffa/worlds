@@ -34,6 +34,9 @@ function textOf(state: Uint8Array): string {
   return d.get("root", Y.XmlText).toString();
 }
 
+const ENV_KEYS = ["WORLDS_DB", "DATABASE_URL", "WORLDS_DATA_DIR", "WORLDS_DEV", "WORLDS_DOC_IDLE_MS"] as const;
+const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+
 beforeAll(async () => {
   dataDir = await mkdtemp(join(tmpdir(), "world-docs-"));
   process.env.WORLDS_DB = "sqlite";
@@ -54,6 +57,11 @@ afterAll(async () => {
   // runs until the per-site document cap trips, and the whole file fails on quota.
   await db.sql`DELETE FROM docs WHERE site = ${SITE}`.catch(() => {});
   await rm(dataDir, { recursive: true, force: true });
+  // Every test file shares this process, so later files must see the real environment.
+  for (const k of ENV_KEYS) {
+    if (savedEnv[k] === undefined) delete process.env[k];
+    else process.env[k] = savedEnv[k];
+  }
 });
 
 describe("doc room", () => {
