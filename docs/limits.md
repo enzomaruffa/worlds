@@ -21,6 +21,7 @@ Quotas are floors — they can go up, never down for existing behavior.
 | Documents per site | 200 (operator override: `WORLDS_DOCS_PER_SITE`) |
 | Deploy bundle | 100MB, 2000 files |
 | Deploys per site | 60 / hour |
+| Writer token writes (open origin) | 600 / token / minute (operator override: `WORLDS_OPEN_TOKEN_WRITES_PER_MIN`) |
 | Asset size | 1GB (operator override: `WORLDS_ASSET_MAX_BYTES`) |
 | Assets per site | 4GB (operator override: `WORLDS_ASSETS_PER_SITE_BYTES`) |
 

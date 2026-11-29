@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { SQL } from "bun";
+import { Database } from "bun:sqlite";
 import { createHmac, randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { connect } from "node:net";
@@ -540,8 +542,6 @@ describe("open origin reads", () => {
       ["?site=self", await open(`/api/v1/db/pubcol?site=${RPUB}`)],
       ["no site", await at(OPEN, "GET", "/api/v1/db/pubcol")],
       ["home", await open("/api/v1/db/sites", "home")],
-      ["POST", await open("/api/v1/db/pubcol", RPUB, { "content-type": "application/json" }, "POST")],
-      ["DELETE", await open(`/api/v1/db/pubcol/${pubDoc.id}`, RPUB, {}, "DELETE")],
       ["HEAD", await open("/api/v1/db/pubcol", RPUB, {}, "HEAD")],
       ["uploads", await open("/api/v1/uploads")],
       ["docs", await open("/api/v1/docs")],
@@ -726,6 +726,252 @@ describe("open origin reads", () => {
   });
 });
 
+describe("open origin writer tokens", () => {
+  const PORT = 14100 + Math.floor(Math.random() * 400);
+  const BASE = `http://127.0.0.1:${PORT}`;
+  const WPUB = `wpub-${RUN}`;
+  const WOTHER = `wother-${RUN}`;
+  const BURST = 30;
+  let proc: ReturnType<typeof Bun.spawn>;
+  let dir: string;
+  let owner: string;
+  let notFound: Answer;
+  let upsert: { id: string; token: string };
+  let notesAll: { id: string; token: string };
+  let all: { id: string; token: string };
+
+  const exp = () => Date.now() + 3_600_000;
+  const cookie = () => `__Host-world_session=${sealAs(SECRET_KEY, "session", { email: OWNER, name: "O", picture: "", exp: exp() })}`;
+  const at = (host: string, method: string, path: string, headers: Record<string, string> = {}, body?: BodyInit) =>
+    fetch(`${BASE}${path}`, { method, redirect: "manual", headers: { host, ...headers }, body });
+  const priv = (method: string, path: string, site: string, headers: Record<string, string> = {}, body?: BodyInit) =>
+    at(PRIVATE, method, path, { cookie: cookie(), "x-worlds-csrf": "1", "x-worlds-site": site, "content-type": "application/json", ...headers }, body);
+  const ownerApi = (method: string, path: string, body?: object) =>
+    at(PRIVATE, method, path, { authorization: `Bearer ${owner}`, "x-worlds-csrf": "1", "content-type": "application/json" }, body ? JSON.stringify(body) : undefined);
+  const deploy = async (site: string, collections: Record<string, object>) => {
+    const form = new FormData();
+    form.set("site", site);
+    form.set("allow_widen", "1");
+    form.set("bundle", await bundle({ "index.html": `<h1>${site}</h1>`, ".world.json": JSON.stringify({ collections }) }), "bundle.tgz");
+    const res = await at(PRIVATE, "POST", "/api/v1/deploy", { authorization: `Bearer ${owner}`, "x-worlds-csrf": "1" }, form);
+    if (res.status !== 200) throw new Error(`deploy failed: ${res.status} ${await res.text()}`);
+    expect((await ownerApi("PUT", `/api/v1/admin/sites/${site}/visibility`, { visibility: "public" })).status).toBe(200);
+  };
+  const mint = async (collections: string[], ops: string[], label = "job", site = WPUB) => {
+    const res = await ownerApi("POST", "/api/v1/admin/tokens", { site, collections, ops, label });
+    expect(res.status).toBe(200);
+    return (await res.json()) as { id: string; token: string };
+  };
+  const write = (method: string, path: string, token: string | null, body?: unknown, headers: Record<string, string> = {}) =>
+    at(OPEN, method, path, {
+      "x-worlds-site": WPUB, "content-type": "application/json",
+      ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers,
+    }, body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body));
+  const openGet = async (path: string, site = WPUB) => at(OPEN, "GET", path, { "x-worlds-site": site });
+  const privItems = async (site: string, collection: string) =>
+    ((await (await priv("GET", `/api/v1/db/${collection}`, site)).json()) as { items: { id: string; data: unknown; created_by: string }[] }).items;
+  const rawSql = async (text: string, params: unknown[]) => {
+    if (process.env.WORLDS_DB === "sqlite") {
+      const db = new Database(join(dir, "worlds.sqlite"));
+      db.query(text.replace(/\$\d+/g, "?")).run(...(params as never[]));
+      db.close();
+      return;
+    }
+    const db = new SQL(process.env.DATABASE_URL ?? "postgres://world:world@localhost:5499/world");
+    await db.unsafe(text, params);
+    await db.close();
+  };
+
+  interface Client { ws: WebSocket; frames: Record<string, any>[]; send(f: object): void }
+  const connectSocket = (site: string): Promise<Client> => new Promise((done, fail) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/api/v1/socket?site=${site}`, { headers: { host: OPEN } } as never);
+    const frames: Record<string, any>[] = [];
+    ws.onmessage = (m) => frames.push(JSON.parse(String(m.data)));
+    ws.onclose = (e) => fail(new Error(`socket refused (${e.code})`));
+    ws.onopen = () => done({ ws, frames, send: (f) => ws.send(JSON.stringify(f)) });
+  });
+  const frame = async (c: Client, pred: (f: Record<string, any>) => boolean, ms = 3000) => {
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await Bun.sleep(20)) {
+      const f = c.frames.find(pred);
+      if (f) return f;
+    }
+    throw new Error(`no matching frame in ${JSON.stringify(c.frames)}`);
+  };
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "worlds-open-writers-"));
+    const env = {
+      ...process.env, WORLDS_PORT: String(PORT), WORLDS_DATA_DIR: dir, WORLDS_DEV: "0", WORLDS_AUTH: "google", WORLDS_ROUTING: "path",
+      WORLDS_SESSION_SECRET: SECRET_KEY, GOOGLE_CLIENT_ID: "test-client.apps.googleusercontent.com", GOOGLE_CLIENT_SECRET: "test-secret",
+      WORLDS_BASE_DOMAIN: PRIVATE, WORLDS_PUBLIC_ORIGIN: `https://${PRIVATE}`, WORLDS_DISABLE_WORKERS: "1", WORLDS_SEED: "0",
+      WORLDS_DEPLOYERS: "", WORLDS_OWNER_BACKFILL: "", WORLDS_OPEN_HOST: OPEN, WORLDS_OPEN_ORIGIN: `http://${OPEN}`, WORLDS_OPEN_SITES: `${WPUB},${WOTHER}`,
+      WORLDS_OPEN_TOKEN_WRITES_PER_MIN: String(BURST),
+    } as Record<string, string>;
+    proc = Bun.spawn(["bun", "server/index.ts"], { cwd: ROOT, env, stdout: "ignore", stderr: "ignore" });
+    await waitUp(BASE);
+    owner = mintOwner(env, OWNER);
+    notFound = await answer(await at(OPEN, "GET", "/definitely-not-here"));
+
+    await deploy(WPUB, {
+      status: { read: "public", write: "token", fields: { players: { type: "number" } } },
+      log: { read: "public", write: "token", max_bytes: 64 },
+      guest: { read: "public", write: "token", create_only: true },
+      authored: { read: "public", write: "token", expose_author: true },
+    });
+    await deploy(WOTHER, { status: { read: "public", write: "token" } });
+    upsert = await mint(["status"], ["upsert"]);
+    notesAll = await mint(["notes"], ["read", "create", "upsert", "patch", "delete"]);
+    all = await mint(["status", "log", "guest", "authored"], ["create", "upsert", "patch", "delete"], "status-job");
+  });
+
+  afterAll(async () => {
+    proc?.kill();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  test("a writer token upserts; the open read and socket see it without an author", async () => {
+    const c = await connectSocket(WPUB);
+    c.send({ op: "sub", id: "s", kind: "db", collection: "status" });
+    await frame(c, (f) => f.op === "ack" && f.id === "s");
+
+    const first = await write("PUT", "/api/v1/db/status/now", upsert.token, { players: 3 });
+    expect(first.status).toBe(200);
+    const created = await first.json();
+    expect(created.id).toBe("now");
+    expect(created.created_by).toBeUndefined();
+    const ev = await frame(c, (f) => f.op === "event" && f.id === "s");
+    expect(ev.type).toBe("create");
+    expect(ev.doc).toMatchObject({ id: "now", data: { players: 3 } });
+    expect(ev.doc.created_by).toBeUndefined();
+
+    expect((await write("PUT", "/api/v1/db/status/now", upsert.token, { players: 5 })).status).toBe(200);
+    const update = await frame(c, (f) => f.op === "event" && f.id === "s" && f.type === "update");
+    expect(update.doc.data).toEqual({ players: 5 });
+
+    const read = await (await openGet("/api/v1/db/status/now")).json();
+    expect(read.data).toEqual({ players: 5 });
+    expect(read.created_by).toBeUndefined();
+    expect((await privItems(WPUB, "status")).map((d) => d.created_by)).toEqual([`token:${upsert.id}`]);
+    c.ws.close();
+  });
+
+  test("a good token outside its scope or rule gets the constant 404 and writes nothing", async () => {
+    const probes: [string, Response][] = [
+      ["POST", await write("POST", "/api/v1/db/status", upsert.token, { players: 1 })],
+      ["PATCH", await write("PATCH", "/api/v1/db/status/now", upsert.token, { players: 1 })],
+      ["DELETE", await write("DELETE", "/api/v1/db/status/now", upsert.token)],
+      ["notes", await write("PUT", "/api/v1/db/notes/x", upsert.token, { players: 1 })],
+      ["other site", await write("PUT", "/api/v1/db/status/now", upsert.token, { players: 1 }, { "x-worlds-site": WOTHER })],
+      ["no site", await write("PUT", "/api/v1/db/status/now", upsert.token, { players: 1 }, { "x-worlds-site": "" })],
+      ["?site=", await write("PUT", `/api/v1/db/status/now?site=${WPUB}`, upsert.token, { players: 1 })],
+      ["increment", await write("POST", "/api/v1/db/status/now/increment", upsert.token, { field: "players" })],
+      ["notes POST", await write("POST", "/api/v1/db/notes", notesAll.token, { text: "x" })],
+      ["notes PUT", await write("PUT", "/api/v1/db/notes/x", notesAll.token, { text: "x" })],
+      ["notes PATCH", await write("PATCH", "/api/v1/db/notes/x", notesAll.token, { text: "x" })],
+      ["notes DELETE", await write("DELETE", "/api/v1/db/notes/x", notesAll.token)],
+    ];
+    for (const [probe, res] of probes) expect({ probe, ...(await answer(res)) }).toEqual({ probe, ...notFound });
+
+    expect((await privItems(WPUB, "status")).map((d) => d.data)).toEqual([{ players: 5 }]);
+    expect(await privItems(WPUB, "notes")).toEqual([]);
+    expect(await privItems(WOTHER, "status")).toEqual([]);
+  });
+
+  test("a missing, bad, revoked, expired or owner token is 401", async () => {
+    const revoked = await mint(["status"], ["upsert"]);
+    expect((await ownerApi("DELETE", `/api/v1/admin/tokens/${revoked.id}`)).status).toBe(200);
+    const expired = await mint(["status"], ["upsert"]);
+    await rawSql("UPDATE tokens SET expires_at = $1 WHERE id = $2", [new Date(Date.now() - 60_000).toISOString(), expired.id]);
+    const flipped = upsert.token.slice(0, -1) + (upsert.token.endsWith("A") ? "B" : "A");
+    const cases: [string, Response][] = [
+      ["none PUT", await write("PUT", "/api/v1/db/status/now", null, { players: 1 })],
+      ["none POST", await write("POST", "/api/v1/db/status", null, { players: 1 })],
+      ["none DELETE", await write("DELETE", "/api/v1/db/status/now", null)],
+      ["garbage", await write("PUT", "/api/v1/db/status/now", "nope", { players: 1 })],
+      ["wrong secret", await write("PUT", "/api/v1/db/status/now", flipped, { players: 1 })],
+      ["revoked", await write("PUT", "/api/v1/db/status/now", revoked.token, { players: 1 })],
+      ["expired", await write("PUT", "/api/v1/db/status/now", expired.token, { players: 1 })],
+      ["owner", await write("PUT", "/api/v1/db/status/now", owner, { players: 1 })],
+    ];
+    for (const [label, res] of cases) {
+      expect({ label, status: res.status }).toEqual({ label, status: 401 });
+      expect((await res.json()).error.code).toBe("unauthorized");
+    }
+    expect((await privItems(WPUB, "status")).map((d) => d.data)).toEqual([{ players: 5 }]);
+  });
+
+  test("a writer token gets nothing on the private origin", async () => {
+    const headers = { authorization: `Bearer ${all.token}`, "x-worlds-site": WPUB, "x-worlds-csrf": "1", "content-type": "application/json" };
+    for (const [method, path] of [["GET", "/api/v1/db/status"], ["PUT", "/api/v1/db/status/now"], ["GET", "/api/v1/me"]] as const) {
+      const res = await at(PRIVATE, method, path, headers, method === "PUT" ? JSON.stringify({ players: 9 }) : undefined);
+      expect({ method, path, status: res.status }).toEqual({ method, path, status: 401 });
+    }
+  });
+
+  test("bodies are held to the rule and the size caps", async () => {
+    const code = async (res: Response) => [res.status, ((await res.json()) as { error: { code: string } }).error.code];
+    expect(await code(await write("PUT", "/api/v1/db/status/typed", all.token, { players: "x" }))).toEqual([400, "invalid_request"]);
+    expect(await code(await write("PUT", "/api/v1/db/status/typed", all.token, { nope: 1 }))).toEqual([400, "invalid_request"]);
+    expect(await code(await write("PUT", "/api/v1/db/log/long", all.token, { text: "y".repeat(100) }))).toEqual([400, "invalid_request"]);
+    expect(await code(await write("PUT", "/api/v1/db/log/long", all.token, "{not json"))).toEqual([400, "invalid_request"]);
+    expect(await code(await write("PUT", "/api/v1/db/log/%20bad", all.token, { text: "x" }))).toEqual([400, "invalid_request"]);
+    expect(await code(await write("PUT", "/api/v1/db/log/huge", all.token, { text: "z".repeat(300 * 1024) }))).toEqual([413, "payload_too_large"]);
+    expect((await write("PATCH", "/api/v1/db/status/missing", all.token, { players: 1 })).status).toBe(404);
+    expect((await privItems(WPUB, "log"))).toEqual([]);
+    expect((await privItems(WPUB, "status")).map((d) => d.id)).toEqual(["now"]);
+  });
+
+  test("create_only lets a token create, never replace, patch or delete", async () => {
+    expect((await write("PUT", "/api/v1/db/guest/a", all.token, { text: "first" })).status).toBe(200);
+    expect((await write("POST", "/api/v1/db/guest", all.token, { text: "posted" })).status).toBe(200);
+    for (const [method, body] of [["PUT", { text: "second" }], ["PATCH", { text: "second" }], ["DELETE", undefined]] as const) {
+      expect({ method, ...(await answer(await write(method, "/api/v1/db/guest/a", all.token, body))) }).toEqual({ method, ...notFound });
+    }
+    expect((await (await openGet("/api/v1/db/guest/a")).json()).data).toEqual({ text: "first" });
+  });
+
+  test("expose_author shows a token's documents as token:<label>", async () => {
+    const res = await write("POST", "/api/v1/db/authored", all.token, { text: "hi" });
+    expect((await res.json()).created_by).toBe("token:status-job");
+    const text = await (await openGet("/api/v1/db/authored")).text();
+    expect(JSON.parse(text).items[0].created_by).toBe("token:status-job");
+    expect(text).not.toContain(all.id);
+    expect(text).not.toContain("x.test");
+  });
+
+  test("the patch and delete ops work for a token that has them", async () => {
+    expect((await write("PATCH", "/api/v1/db/status/now", all.token, { players: 7 })).status).toBe(200);
+    expect((await (await openGet("/api/v1/db/status/now")).json()).data).toEqual({ players: 7 });
+    expect(await (await write("DELETE", "/api/v1/db/status/now", all.token)).json()).toEqual({ deleted: true, id: "now" });
+    expect(await answer(await openGet("/api/v1/db/status/now"))).toMatchObject({ status: 404 });
+  });
+
+  test("each token has its own write rate limit", async () => {
+    const burst = await mint(["status"], ["upsert"], "burst");
+    for (let i = 0; i < BURST; i++) expect((await write("PUT", "/api/v1/db/status/burst", burst.token, { players: i })).status).toBe(200);
+    const over = await write("PUT", "/api/v1/db/status/burst", burst.token, { players: -1 });
+    expect(over.status).toBe(429);
+    expect(over.headers.get("retry-after")).toBeTruthy();
+    expect((await over.json()).error.code).toBe("rate_limited");
+    expect((await write("PUT", "/api/v1/db/status/other", upsert.token, { players: 1 })).status).toBe(200);
+  });
+
+  test("on the private origin PUT replaces, or creates under that id", async () => {
+    const put = (id: string, data: object, headers: Record<string, string> = {}) =>
+      priv("PUT", `/api/v1/db/keys/${id}`, WPUB, headers, JSON.stringify(data));
+    const made = await put("k1", { v: 1 });
+    expect(made.status).toBe(200);
+    expect(await made.json()).toMatchObject({ id: "k1", data: { v: 1 }, created_by: "o" });
+    const replaced = await (await put("k1", { w: 2 })).json();
+    expect(replaced.data).toEqual({ w: 2 });
+    expect(await privItems(WPUB, "keys")).toHaveLength(1);
+    const guarded = await put("k2", { v: 1 }, { "if-unmodified-since-version": new Date().toISOString() });
+    expect(guarded.status).toBe(404);
+    expect((await put("..bad", { v: 1 })).status).toBe(400);
+    expect(await privItems(WPUB, "keys")).toHaveLength(1);
+  });
+});
+
 // The SDK's open-origin detection leaves every platform-origin page as it was.
 describe("sdk origin detection", () => {
   const load = (host: string, pathname: string, answer: object) => {
@@ -787,11 +1033,11 @@ describe("open origin import graph", () => {
     await walk(resolve(ROOT, entry));
     return new Set([...seen].map((f) => f.slice(resolve(ROOT, "server").length + 1)));
   };
-  const FORBIDDEN = ["auth.ts", "identity.ts", "tokens.ts", "mcp.ts", "ws.ts", "sharing.ts", "ownership.ts", "access.ts", "profile.ts", "sites.ts", "assets.ts"];
+  const FORBIDDEN = ["auth.ts", "identity.ts", "tokens.ts", "mcp.ts", "ws.ts", "sharing.ts", "ownership.ts", "access.ts", "profile.ts", "sites.ts", "assets.ts", "rules.ts", "dbapi.ts"];
 
   test("the open handler reaches no module that reads an identity", async () => {
     const files = await reach("server/open/index.ts");
-    for (const f of ["open/static.ts", "open/api.ts", "open/ws.ts", "dbquery.ts"]) expect(files.has(f)).toBe(true);
+    for (const f of ["open/static.ts", "open/api.ts", "open/ws.ts", "open/write.ts", "dbquery.ts", "docwrite.ts", "tokenstore.ts"]) expect(files.has(f)).toBe(true);
     expect(FORBIDDEN.filter((f) => files.has(f))).toEqual([]);
   });
 

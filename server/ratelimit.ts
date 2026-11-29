@@ -3,7 +3,8 @@ import { WorldsError } from "./errors";
 
 // In-memory sliding windows. Single-pod for now; these protect cost, not security.
 const windows = new Map<string, number[]>();
-const HOUR = 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
 function take(key: string, max: number, windowMs: number, onFull: (oldestHit: number) => WorldsError): void {
@@ -27,6 +28,10 @@ export const allowConnect = (site: string) =>
   take(`connect:${site}`, LIMITS.connectCallsPerSitePerHour, HOUR, (oldest) =>
     new WorldsError("rate_limited", "connector rate limit exceeded", Math.ceil((HOUR - (Date.now() - oldest)) / 1000)));
 
+export const allowTokenWrite = (token: string) =>
+  take(`tokenwrite:${token}`, LIMITS.tokenWritesPerMinute, MINUTE, (oldest) =>
+    new WorldsError("rate_limited", "token write rate limit exceeded", Math.ceil((MINUTE - (Date.now() - oldest)) / 1000)));
+
 export function takeQuota(kind: "ai" | "ai_image" | "slack" | "connect", user: string): void {
   const max =
     kind === "ai" ? LIMITS.aiCompletionsPerUserPerDay
@@ -43,7 +48,7 @@ export function takeQuota(kind: "ai" | "ai_image" | "slack" | "connect", user: s
 setInterval(() => {
   const now = Date.now();
   for (const [key, hits] of windows) {
-    const windowMs = key.startsWith("deploy:") || key.startsWith("connect:") ? HOUR : DAY;
+    const windowMs = key.startsWith("tokenwrite:") ? MINUTE : key.startsWith("deploy:") || key.startsWith("connect:") ? HOUR : DAY;
     if (hits.every((t) => now - t >= windowMs)) windows.delete(key);
   }
 }, 10 * 60 * 1000).unref?.();

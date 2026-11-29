@@ -93,7 +93,7 @@ const c = worlds.db.collection("posts");
 const doc = await c.create({ title: "hi", votes: 0 });   // {id, data, created_by, created_at, updated_at}
 await c.get(doc.id);
 await c.update(doc.id, { title: "hi!" });                 // shallow merge
-await c.replace(doc.id, { title: "fresh" });
+await c.replace(doc.id, { title: "fresh" });         // creates it under that id if missing
 await c.increment(doc.id, "votes", 2);                    // atomic — no read-modify-write races
 await c.delete(doc.id);
 const page = await c.list({ filter: { votes: { gt: 0 } }, sort: "-votes", limit: 20 });

@@ -2,20 +2,19 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setEnv } from "./env";
 
 // A SQLite file of its own, set up the way docs.test.ts does it. If another file already
 // imported the server modules this lands in that database instead, so the email is unique.
 let dataDir: string;
+let restoreEnv: () => void;
 let db: typeof import("../server/db");
 let tokens: typeof import("../server/tokens");
 const EMAIL = `unit-${Date.now().toString(36)}@x.com`;
 
 beforeAll(async () => {
   dataDir = await mkdtemp(join(tmpdir(), "worlds-tokens-"));
-  process.env.WORLDS_DB = "sqlite";
-  process.env.DATABASE_URL = "tokens-test.sqlite";
-  process.env.WORLDS_DATA_DIR = dataDir;
-  process.env.WORLDS_DEV = "1";
+  restoreEnv = setEnv({ WORLDS_DB: "sqlite", DATABASE_URL: "tokens-test.sqlite", WORLDS_DATA_DIR: dataDir, WORLDS_DEV: "1" });
   db = await import("../server/db");
   await db.initDb();
   tokens = await import("../server/tokens");
@@ -24,6 +23,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await db.sql`DELETE FROM tokens WHERE owner_email = ${EMAIL}`.catch(() => {});
   await rm(dataDir, { recursive: true, force: true });
+  restoreEnv();
 });
 
 describe("tokens", () => {

@@ -37,7 +37,7 @@ export interface Collection<T = any> {
   create(data: T): Promise<Doc<T>>;
   get(id: string): Promise<Doc<T>>;
   update(id: string, patch: Partial<T>, opts?: UpdateOpts): Promise<Doc<T>>;
-  replace(id: string, data: T): Promise<Doc<T>>;
+  replace(id: string, data: T): Promise<Doc<T>>; // creates the document under `id` when there is none
   delete(id: string): Promise<{ deleted: boolean; id: string }>;
   increment(id: string, field: string, by?: number): Promise<Doc<T>>;
   list(opts?: ListOpts): Promise<Page<T>>;

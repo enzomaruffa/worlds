@@ -2,6 +2,7 @@ import { WorldsError } from "../errors";
 import { redirectOldPath, serveOpenSdk, serveOpenSite } from "./static";
 import { serveOpenApi } from "./api";
 import { serveOpenAuth } from "./auth";
+import { serveOpenWrite } from "./write";
 import { upgradeOpenSocket, type OpenSocketHost } from "./ws";
 
 // The open origin: a few explicitly public sites, served to anyone. The only cookie it
@@ -11,7 +12,7 @@ import { upgradeOpenSocket, type OpenSocketHost } from "./ws";
 
 type Route = (req: Request, url: URL) => Promise<Response | null>;
 
-const ROUTES: Route[] = [serveOpenSdk, redirectOldPath, serveOpenSite, serveOpenApi, serveOpenAuth];
+const ROUTES: Route[] = [serveOpenSdk, redirectOldPath, serveOpenSite, serveOpenApi, serveOpenAuth, serveOpenWrite];
 
 const NOT_FOUND_HEADERS = {
   "content-type": "text/plain; charset=utf-8",
