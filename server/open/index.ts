@@ -1,5 +1,5 @@
 import { WorldsError } from "../errors";
-import { serveOpenSdk, serveOpenSite } from "./static";
+import { redirectOldPath, serveOpenSdk, serveOpenSite } from "./static";
 
 // The open origin: a few explicitly public sites, served to anyone. It never reads a
 // cookie or an identity header, and must not import anything that does: the import
@@ -7,7 +7,7 @@ import { serveOpenSdk, serveOpenSite } from "./static";
 
 type Route = (req: Request, url: URL) => Promise<Response | null>;
 
-const ROUTES: Route[] = [serveOpenSdk, serveOpenSite];
+const ROUTES: Route[] = [serveOpenSdk, redirectOldPath, serveOpenSite];
 
 const NOT_FOUND_HEADERS = {
   "content-type": "text/plain; charset=utf-8",

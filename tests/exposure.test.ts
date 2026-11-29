@@ -162,6 +162,7 @@ describe("open origin (google, path routing)", () => {
       WORLDS_SESSION_SECRET: SECRET_KEY, GOOGLE_CLIENT_ID: "test-client.apps.googleusercontent.com", GOOGLE_CLIENT_SECRET: "test-secret",
       WORLDS_BASE_DOMAIN: PRIVATE, WORLDS_PUBLIC_ORIGIN: `https://${PRIVATE}`, WORLDS_DISABLE_WORKERS: "1", WORLDS_SEED: "0",
       WORLDS_DEPLOYERS: "", WORLDS_OWNER_BACKFILL: "", WORLDS_OPEN_HOST: OPEN, WORLDS_OPEN_ORIGIN: `http://${OPEN}`, WORLDS_OPEN_SITES: PUB,
+      WORLDS_OPEN_REDIRECTS: `games/${PUB}=${PUB}`,
     } as Record<string, string>;
     proc = Bun.spawn(["bun", "server/index.ts"], { cwd: ROOT, env, stdout: "ignore", stderr: "ignore" });
     await waitUp(BASE);
@@ -299,6 +300,14 @@ describe("open origin (google, path routing)", () => {
     expect((await priv("GET", "/api/v1/me", { "x-forwarded-host": OPEN })).status).toBe(200);
     expect(await answer(await at(OPEN, "GET", "/healthz", { "x-forwarded-host": PRIVATE }))).toEqual(notFound);
     expect(await answer(await at(OPEN, "GET", "/api/v1/me", { "x-forwarded-host": PRIVATE, cookie: cookie() }))).toEqual(notFound);
+  });
+
+  test("an old nested path redirects to the site, keeping the rest of the path", async () => {
+    const deep = await at(OPEN, "GET", `/sites/games/${PUB}/pack/pack.toml?x=1`);
+    expect(deep.status).toBe(301);
+    expect(deep.headers.get("location")).toBe(`/sites/${PUB}/pack/pack.toml?x=1`);
+    expect((await at(OPEN, "GET", `/sites/games/${PUB}`)).headers.get("location")).toBe(`/sites/${PUB}/`);
+    expect(await answer(await at(OPEN, "GET", `/sites/games/other/`))).toEqual(notFound);
   });
 
   test("a site that stops being public stops being served at once", async () => {
