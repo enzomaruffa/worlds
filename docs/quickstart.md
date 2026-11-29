@@ -92,6 +92,43 @@ rule is rejected and the sender resyncs, nobody else notices.
   `maxText` caps the characters directly inside one node.
 - `limits`: `depth`, `bytes` (Yjs state), `nodes`, `textChars`, `perType`.
 
+### Collection rules (`.world.json` → `collections`, `uploads`)
+
+Without rules, anyone signed in can read and write every collection of a site. A rule
+narrows that for one collection, or for every collection matching a pattern ending in `*`.
+An exact name beats a pattern, and a longer pattern beats a shorter one. A bad rule fails
+the deploy.
+
+```json
+{
+  "collections": {
+    "settings":   {"read": "owner", "write": "owner"},
+    "guestbook*": {"create_only": true, "max_docs": 5000,
+                   "fields": {"name": {"type": "string", "maxLen": 40, "plainText": true},
+                              "text": {"type": "string", "maxLen": 500, "plainText": true}}}
+  },
+  "uploads": {"write": "owner"}
+}
+```
+
+- `read`: `owner` limits listing, getting and subscribing to the site's owner and
+  contributors, cross-site reads and MCP `db_query` included. `signed-in` and `public` keep
+  the default.
+- `write`: `owner` limits create, update, replace, increment and delete to the owner and
+  contributors. `token` also refuses browser sessions, so only an owner's API token can
+  write. `signed-in` and `anonymous` keep the default.
+- `create_only: true`: anyone may create, but only the owner and contributors may change or
+  delete a document.
+- `fields`: the attribute rules from document schemas, one per top-level key. Undeclared keys
+  are refused. `plainText: true` refuses `<` and `>` in any string of that field.
+- `max_bytes` (at most 65536) caps one document's JSON size, `max_docs` the collection's
+  document count.
+- `per_ip_per_hour`, `expose_author` and `turnstile` are accepted and stored for the public
+  origin; the private origin does not use them.
+- `uploads.write`: `signed-in` (default) lets anyone signed in add a new file; `owner` limits
+  it to the owner and contributors. Replacing an existing name or deleting a file always
+  needs the owner or a contributor.
+
 ## Connectors (operator setup)
 
 A site can call an external service through the platform's own credential — `worlds.connect`.

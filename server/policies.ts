@@ -13,9 +13,32 @@ import { LEXICAL_COMMON_ATTRS, SCHEMA_DEFAULTS, type AttrRule, type DocSchema, t
 
 export interface SitePolicies {
   docs: Record<string, DocSchema>; // glob on the document name → its tree schema
+  collections: Record<string, CollectionRule>; // collection name, or a trailing-`*` glob → its rule
+  uploads: { write: "owner" | "signed-in" };
 }
 
-export const NO_POLICIES: SitePolicies = { docs: {} };
+export type FieldRule = AttrRule & { plainText?: boolean }; // plainText: no `<` or `>` in any string
+
+// Keys the private origin enforces.
+export interface PrivateOriginRule {
+  read?: "owner" | "signed-in" | "public";
+  write?: "owner" | "signed-in" | "token" | "anonymous";
+  create_only?: boolean;
+  fields?: Record<string, FieldRule>;
+  max_bytes?: number;
+  max_docs?: number;
+}
+
+// Keys only the public origin enforces.
+export interface PublicOriginRule {
+  per_ip_per_hour?: number;
+  expose_author?: boolean;
+  turnstile?: boolean;
+}
+
+export interface CollectionRule extends PrivateOriginRule, PublicOriginRule {}
+
+export const NO_POLICIES: SitePolicies = { docs: {}, collections: {}, uploads: { write: "signed-in" } };
 
 function bad(msg: string): never {
   throw new WorldsError("invalid_request", `.world.json: ${msg}`);
@@ -140,11 +163,85 @@ function parseDocSchema(where: string, raw: unknown): DocSchema {
 }
 
 
-// Everything the server enforces from a manifest. Only `docs` is read; the rest of the
-// manifest (description, category, spa_fallback) is the deploy's business. A rule the
-// manifest gets wrong fails the deploy instead of being dropped.
+const COLLECTION_PATTERN = /^(?:[a-z0-9_-]{1,64}|[a-z0-9_-]{0,63}\*)$/;
+const RULE_KEYS = new Set(["read", "write", "create_only", "fields", "max_bytes", "max_docs", "per_ip_per_hour", "expose_author", "turnstile"]);
+const READ_MODES = ["owner", "signed-in", "public"];
+const WRITE_MODES = ["owner", "signed-in", "token", "anonymous"];
+const MAX_RULE_BYTES = 64 * 1024;
+
+function parseFieldRule(where: string, raw: unknown): FieldRule {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) bad(`${where} must be an object`);
+  const { plainText, ...attr } = raw as Record<string, unknown>;
+  const rule: FieldRule = parseAttrRule(where, attr);
+  if (plainText !== undefined) {
+    if (typeof plainText !== "boolean") bad(`${where}.plainText must be a boolean`);
+    rule.plainText = plainText;
+  }
+  return rule;
+}
+
+function parseCollectionRule(where: string, raw: unknown): CollectionRule {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) bad(`${where} must be an object`);
+  const r = raw as Record<string, unknown>;
+  for (const k of Object.keys(r)) if (!RULE_KEYS.has(k)) bad(`${where}.${k} is not a known collection rule`);
+  const rule: CollectionRule = {};
+  if (r.read !== undefined) {
+    if (typeof r.read !== "string" || !READ_MODES.includes(r.read)) bad(`${where}.read must be one of ${READ_MODES.join(", ")}`);
+    rule.read = r.read as CollectionRule["read"];
+  }
+  if (r.write !== undefined) {
+    if (typeof r.write !== "string" || !WRITE_MODES.includes(r.write)) bad(`${where}.write must be one of ${WRITE_MODES.join(", ")}`);
+    rule.write = r.write as CollectionRule["write"];
+  }
+  for (const k of ["create_only", "expose_author", "turnstile"] as const) {
+    if (r[k] !== undefined) {
+      if (typeof r[k] !== "boolean") bad(`${where}.${k} must be a boolean`);
+      rule[k] = r[k] as boolean;
+    }
+  }
+  for (const k of ["max_bytes", "max_docs", "per_ip_per_hour"] as const) {
+    if (r[k] !== undefined) {
+      if (!Number.isInteger(r[k]) || (r[k] as number) < 1) bad(`${where}.${k} must be a positive integer`);
+      rule[k] = r[k] as number;
+    }
+  }
+  if (rule.max_bytes !== undefined && rule.max_bytes > MAX_RULE_BYTES) bad(`${where}.max_bytes must be at most ${MAX_RULE_BYTES}`);
+  if (r.fields !== undefined) {
+    if (typeof r.fields !== "object" || r.fields === null || Array.isArray(r.fields)) bad(`${where}.fields must be an object of field → rule`);
+    rule.fields = {};
+    for (const [name, fr] of Object.entries(r.fields as Record<string, unknown>)) {
+      if (!/^[\w.-]{1,128}$/.test(name)) bad(`${where}.fields."${name}" is not a valid field name`);
+      rule.fields[name] = parseFieldRule(`${where}.fields.${name}`, fr);
+    }
+  }
+  return rule;
+}
+
+// An exact name beats any glob; among globs, the longest prefix wins.
+export function collectionRule(policies: SitePolicies, collection: string): CollectionRule | null {
+  const rules = policies.collections;
+  if (Object.hasOwn(rules, collection)) return rules[collection]!;
+  let best: CollectionRule | null = null;
+  let bestLen = -1;
+  for (const [pattern, rule] of Object.entries(rules)) {
+    const prefix = pattern.slice(0, -1);
+    if (pattern.endsWith("*") && collection.startsWith(prefix) && prefix.length > bestLen) {
+      best = rule;
+      bestLen = prefix.length;
+    }
+  }
+  return best;
+}
+
+export async function ruleFor(site: string, collection: string): Promise<CollectionRule | null> {
+  return collectionRule(await sitePolicies(site), collection);
+}
+
+// Everything the server enforces from a manifest: `docs`, `collections` and `uploads`.
+// The rest of the manifest (description, category, spa_fallback) is the deploy's
+// business. A rule the manifest gets wrong fails the deploy instead of being dropped.
 export function parseManifestPolicies(manifest: unknown): SitePolicies {
-  const out: SitePolicies = { docs: {} };
+  const out: SitePolicies = { docs: {}, collections: {}, uploads: { write: "signed-in" } };
   if (typeof manifest !== "object" || manifest === null) return out;
   const m = manifest as Record<string, unknown>;
   if (m.docs !== undefined) {
@@ -152,6 +249,22 @@ export function parseManifestPolicies(manifest: unknown): SitePolicies {
     for (const [pattern, schema] of Object.entries(m.docs as Record<string, unknown>)) {
       if (!/^[a-z0-9*][a-z0-9._*-]{0,63}$/.test(pattern)) bad(`docs."${pattern}" is not a valid document name pattern`);
       out.docs[pattern] = parseDocSchema(`docs.${pattern}`, schema);
+    }
+  }
+  if (m.collections !== undefined) {
+    if (typeof m.collections !== "object" || m.collections === null || Array.isArray(m.collections)) bad("collections must be an object keyed by collection name or pattern");
+    for (const [pattern, rule] of Object.entries(m.collections as Record<string, unknown>)) {
+      if (!COLLECTION_PATTERN.test(pattern)) bad(`collections."${pattern}" is not a collection name or a pattern ending in *`);
+      out.collections[pattern] = parseCollectionRule(`collections.${pattern}`, rule);
+    }
+  }
+  if (m.uploads !== undefined) {
+    if (typeof m.uploads !== "object" || m.uploads === null || Array.isArray(m.uploads)) bad("uploads must be an object");
+    const u = m.uploads as Record<string, unknown>;
+    for (const k of Object.keys(u)) if (k !== "write") bad(`uploads.${k} is not a known uploads rule`);
+    if (u.write !== undefined) {
+      if (u.write !== "owner" && u.write !== "signed-in") bad("uploads.write must be one of owner, signed-in");
+      out.uploads.write = u.write;
     }
   }
   return out;
@@ -172,7 +285,9 @@ export async function sitePolicies(site: string): Promise<SitePolicies> {
   const [row] = await sql`SELECT policies FROM sites WHERE name = ${site}`;
   const raw = row?.policies;
   const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-  const policies: SitePolicies = parsed && typeof parsed === "object" ? { docs: parsed.docs ?? {} } : NO_POLICIES;
+  const policies: SitePolicies = parsed && typeof parsed === "object"
+    ? { docs: parsed.docs ?? {}, collections: parsed.collections ?? {}, uploads: parsed.uploads ?? NO_POLICIES.uploads }
+    : NO_POLICIES;
   cache.set(site, { at: Date.now(), policies });
   return policies;
 }
