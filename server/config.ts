@@ -2,6 +2,23 @@ import { loadConnectors } from "./connectors";
 
 const DEV_SESSION_SECRET = "insecure-dev-secret-change-me";
 
+function emailList(raw: string | undefined): string[] {
+  return (raw ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+}
+
+// "handle:email,handle:email". A malformed entry refuses to boot rather than leave sites locked.
+function ownerBackfill(raw: string | undefined): { handle: string; email: string }[] {
+  return (raw ?? "").split(",").map((s) => s.trim()).filter(Boolean).map((pair) => {
+    const i = pair.indexOf(":");
+    const handle = pair.slice(0, i).trim().toLowerCase();
+    const email = pair.slice(i + 1).trim().toLowerCase();
+    if (i < 0 || !handle || !email.includes("@")) {
+      throw new Error(`WORLDS_OWNER_BACKFILL: "${pair}" is not handle:email`);
+    }
+    return { handle, email };
+  });
+}
+
 export const config = {
   port: Number(process.env.WORLDS_PORT ?? 8420),
   dataDir: process.env.WORLDS_DATA_DIR ?? "./data",
@@ -44,6 +61,10 @@ export const config = {
   // Restrict sign-in to these comma-separated domains/emails; empty = any Google account.
   allowedDomains: (process.env.WORLDS_ALLOWED_DOMAINS ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),
   allowedEmails: (process.env.WORLDS_ALLOWED_EMAILS ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),
+  // Who may deploy or delete sites at all; empty = anyone signed in.
+  deployers: emailList(process.env.WORLDS_DEPLOYERS),
+  // Assigns an owner email to sites that predate owner emails, matched by creator handle.
+  ownerBackfill: ownerBackfill(process.env.WORLDS_OWNER_BACKFILL),
   // HMAC key for the session cookie — MUST be set to a random value in production.
   // `||` so a present-but-empty var takes the dev value and trips the guard below.
   sessionSecret: process.env.WORLDS_SESSION_SECRET || DEV_SESSION_SECRET,

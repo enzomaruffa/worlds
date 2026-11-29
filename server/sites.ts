@@ -4,12 +4,15 @@ import { config } from "./config";
 import { WorldsError } from "./errors";
 import { asText, ILIKE, jsonArg, jsonArrayAppend, jsonArrayHas, jsonParam, NOW } from "./dialect";
 import { invalidatePolicies, NO_POLICIES, type SitePolicies } from "./policies";
+import { ownerEmail } from "./ownership";
 
 export interface SiteRow {
   name: string;
   description: string;
   creator: string;
   contributors: string[];
+  owner_email: string | null;
+  contributor_emails: string[];
   spa_fallback: boolean;
   status: string;
   category: string;
@@ -163,8 +166,9 @@ export async function upsertSite(name: string, who: Identity, meta: SiteMeta): P
   const [existing] = await sql`SELECT 1 AS present FROM sites WHERE name = ${name}`;
   const created = !existing;
   await sql.unsafe(
-    `INSERT INTO sites (name, description, creator, contributors, spa_fallback, category, policies, tags, thumbnail)
-     VALUES ($1, $2, $3, ${jsonArg("$4")}, $5, $6, ${jsonArg("$8")}, ${jsonArg("$9")}, $10)
+    `INSERT INTO sites (name, description, creator, contributors, spa_fallback, category, policies, tags, thumbnail,
+                        owner_email, contributor_emails)
+     VALUES ($1, $2, $3, ${jsonArg("$4")}, $5, $6, ${jsonArg("$8")}, ${jsonArg("$9")}, $10, $11, ${jsonArg("$12")})
      ON CONFLICT (name) DO UPDATE SET
        description = COALESCE(NULLIF($2, ''), sites.description),
        spa_fallback = $5,
@@ -172,6 +176,10 @@ export async function upsertSite(name: string, who: Identity, meta: SiteMeta): P
        contributors = CASE
          WHEN ${jsonArrayHas("sites.contributors", "$3")} THEN sites.contributors
          ELSE ${jsonArrayAppend("sites.contributors", "$3", "$4")}
+       END,
+       contributor_emails = CASE
+         WHEN ${jsonArrayHas("sites.contributor_emails", "$11")} THEN sites.contributor_emails
+         ELSE ${jsonArrayAppend("sites.contributor_emails", "$11", "$12")}
        END,
        policies = ${jsonArg("$8")},
        tags = ${jsonArg("$9")},
@@ -182,6 +190,7 @@ export async function upsertSite(name: string, who: Identity, meta: SiteMeta): P
       meta.spa_fallback ?? false, category, meta.category ?? "",
       jsonParam(meta.policies ?? NO_POLICIES),
       jsonParam(meta.tags ?? []), meta.thumbnail ?? "screenshot",
+      ownerEmail(who), jsonParam([ownerEmail(who)]),
     ],
   );
   invalidatePolicies(name);

@@ -4,6 +4,8 @@ import { mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Y from "yjs";
+import { SQL } from "bun";
+import { Database } from "bun:sqlite";
 
 // Spins the real server (random port, temp data dir) against the compose
 // Postgres. These double as the seed of the golden contract corpus (Draft B):
@@ -1003,6 +1005,15 @@ describe("auth (google mode)", () => {
     expect(me.email).toBe("tester@example.com");
     expect(me.handle).toBe("tester");
   });
+  test("the screenshot session can sign in but never deploy", async () => {
+    const snap = `world_snapshot=${sealAs(SECRET, "snapshot", { email: "snapshot@worlds.local", name: "Snapshot", picture: "", exp: Date.now() + 60_000 })}`;
+    expect((await (await fetch(`${GBASE}/api/v1/me`, { headers: { cookie: snap } })).json()).email).toBe("snapshot@worlds.local");
+    const form = new FormData();
+    form.set("site", `snap-${RUN}`);
+    form.set("bundle", await bundle({ "index.html": "<h1>snap</h1>" }), "bundle.tgz");
+    const res = await fetch(`${GBASE}/api/v1/deploy`, { method: "POST", headers: { cookie: snap, "x-worlds-csrf": "1" }, body: form });
+    expect(res.status).toBe(403);
+  });
   test("a tampered session is rejected", async () => {
     const res = await fetch(`${GBASE}/api/v1/me`, { headers: { cookie: `${session("tester@example.com")}TAMPER` } });
     expect(res.status).toBe(401);
@@ -1827,5 +1838,162 @@ describe("sdk socket over the real server", () => {
     // And again on a warm one.
     const second = await w.ws.ping();
     expect(typeof second.rtt).toBe("number");
+  });
+});
+
+describe("ownership by email (own server, restarted with owner env)", () => {
+  const OPORT = 10300 + Math.floor(Math.random() * 300);
+  const OB = `http://localhost:${OPORT}`;
+  const H = `o${RUN}`;
+  const OWNER = `${H}@x.com`;
+  const SAME_HANDLE = `${H}@y.com`;
+  const SITE = `ow-${RUN}`;
+  const SNAPSHOT = "snapshot@worlds.local";
+  let oproc: ReturnType<typeof Bun.spawn> | undefined;
+  let odir: string;
+
+  async function boot(env: Record<string, string> = {}) {
+    if (oproc) { oproc.kill(); await oproc.exited; }
+    oproc = Bun.spawn(["bun", "server/index.ts"], {
+      cwd: new URL("..", import.meta.url).pathname,
+      env: { ...process.env, WORLDS_PORT: String(OPORT), WORLDS_DATA_DIR: odir, WORLDS_DEV: "1", WORLDS_DISABLE_WORKERS: "1",
+             WORLDS_SEED: "0", WORLDS_DEPLOYERS: "", WORLDS_OWNER_BACKFILL: "", ...env },
+      stdout: "ignore", stderr: "ignore",
+    });
+    for (let i = 0; i < 60; i++) {
+      try { if ((await fetch(`${OB}/healthz`)).ok) return; } catch { /* booting */ }
+      await Bun.sleep(100);
+    }
+    throw new Error("ownership server did not boot");
+  }
+
+  // Straight to the database the server uses, to fake a row from before owner emails existed.
+  async function rawSql(text: string, params: unknown[]) {
+    if (process.env.WORLDS_DB === "sqlite") {
+      const db = new Database(join(odir, "worlds.sqlite"));
+      db.query(text.replace(/\$\d+/g, "?")).run(...(params as never[]));
+      db.close();
+      return;
+    }
+    const db = new SQL(process.env.DATABASE_URL ?? "postgres://world:world@localhost:5499/world");
+    await db.unsafe(text, params);
+    await db.close();
+  }
+
+  const at = (method: string, path: string, email: string, opts: { form?: FormData; body?: unknown; site?: string } = {}) => {
+    const headers: Record<string, string> = { host: `${opts.site ?? "home"}.worlds.localhost`, "x-worlds-csrf": "1", "x-auth-request-email": email };
+    let body: BodyInit | undefined = opts.form;
+    if (opts.body !== undefined) { headers["content-type"] = "application/json"; body = JSON.stringify(opts.body); }
+    return fetch(`${OB}${path}`, { method, headers, body });
+  };
+  async function tarball(site: string, email: string) {
+    const form = new FormData();
+    form.set("site", site);
+    form.set("bundle", await bundle({ "index.html": `<h1>${site}</h1>` }), "bundle.tgz");
+    return at("POST", "/api/v1/deploy", email, { form });
+  }
+  function folder(site: string, email: string) {
+    const form = new FormData();
+    form.set("site", site);
+    form.set("index.html", new Blob([`<h1>${site}</h1>`]), "index.html");
+    return at("POST", "/api/v1/deploy-folder", email, { form });
+  }
+  async function mcp(email: string, name: string, args: Record<string, unknown>) {
+    const r = await (await at("POST", "/mcp", email, { body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } })).json();
+    return r.result as { isError?: boolean; content: { text: string }[] };
+  }
+  const mcpDeploy = (email: string, site: string) => mcp(email, "deploy_site", { name: site, files: { "index.html": "<h1>mcp</h1>" } });
+  const remove = (site: string, email: string) => at("DELETE", `/api/v1/sites/${site}`, email);
+
+  beforeAll(async () => {
+    odir = await mkdtemp(join(tmpdir(), "world-owner-"));
+    await boot();
+  });
+  afterAll(async () => { oproc?.kill(); await rm(odir, { recursive: true, force: true }); });
+
+  test("the full email owns a site: the same handle on another domain can't redeploy or delete it", async () => {
+    expect((await tarball(SITE, OWNER)).status).toBe(200);
+
+    const hijack = await tarball(SITE, SAME_HANDLE);
+    expect(hijack.status).toBe(403);
+    expect((await hijack.json()).error.code).toBe("forbidden");
+    expect((await folder(SITE, SAME_HANDLE)).status).toBe(403);
+    const viaMcp = await mcpDeploy(SAME_HANDLE, SITE);
+    expect(viaMcp.isError).toBe(true);
+    expect(viaMcp.content[0]!.text).toContain("forbidden");
+    expect((await remove(SITE, SAME_HANDLE)).status).toBe(403);
+    expect((await mcp(SAME_HANDLE, "delete_site", { name: SITE })).isError).toBe(true);
+    expect((await at("DELETE", "/api/v1/docs/plan", SAME_HANDLE, { site: SITE })).status).toBe(403);
+
+    expect((await tarball(SITE, OWNER)).status).toBe(200);
+    expect((await tarball(SITE, OWNER.toUpperCase())).status).toBe(200);
+    expect((await folder(SITE, OWNER)).status).toBe(200);
+    expect((await mcpDeploy(OWNER, SITE)).isError).toBeFalsy();
+  });
+
+  test("the screenshot identity can never deploy or delete", async () => {
+    expect((await tarball(`${SITE}-snap`, SNAPSHOT)).status).toBe(403);
+    expect((await folder(`${SITE}-snap`, SNAPSHOT)).status).toBe(403);
+    expect((await mcpDeploy(SNAPSHOT, `${SITE}-snap`)).isError).toBe(true);
+    const del = await remove(SITE, SNAPSHOT);
+    expect(del.status).toBe(403);
+    expect((await del.json()).error.message).toContain("not allowed to deploy on this instance");
+  });
+
+  test("no listing or tool output carries an owner's email", async () => {
+    const bodies = await Promise.all([
+      at("GET", "/api/v1/sites", OWNER), at("GET", `/api/v1/sites?creator=${H}`, OWNER), at("GET", `/api/v1/sites/${SITE}`, OWNER),
+      at("GET", "/api/v1/universe", OWNER), at("GET", `/api/v1/creators/${H}`, OWNER),
+      at("GET", `/api/v1/db/sites/site_${SITE}?site=home`, OWNER),
+    ].map(async (r) => { const res = await r; expect(res.status).toBe(200); return res.text(); }));
+    for (const tool of [["list_sites", {}], ["get_site", { name: SITE }], ["my_sites", {}]] as const) {
+      bodies.push((await mcp(OWNER, tool[0], tool[1])).content[0]!.text);
+    }
+    expect(bodies.join("\n")).toContain(SITE);
+    for (const b of bodies) {
+      expect(b).not.toContain(OWNER);
+      expect(b).not.toContain("owner_email");
+      expect(b).not.toContain("contributor_emails");
+    }
+  });
+
+  test("a site without an owner email is locked until WORLDS_OWNER_BACKFILL assigns one, which never replaces an owner", async () => {
+    const legacy = `${SITE}-legacy`;
+    const kept = `${SITE}-kept`;
+    const L = `l${RUN}`;
+    expect((await tarball(legacy, `${L}@x.com`)).status).toBe(200);
+    expect((await tarball(kept, `${L}@other.com`)).status).toBe(200);
+    await rawSql("UPDATE sites SET owner_email = NULL WHERE name = $1", [legacy]);
+
+    const locked = await tarball(legacy, `${L}@x.com`);
+    expect(locked.status).toBe(403);
+    expect((await locked.json()).error.message).toContain("WORLDS_OWNER_BACKFILL");
+    expect((await remove(legacy, `${L}@x.com`)).status).toBe(403);
+
+    const env = { WORLDS_OWNER_BACKFILL: `${L}:${L.toUpperCase()}@X.com, nobody:nobody@x.com` };
+    await boot(env);
+    expect((await tarball(legacy, `${L}@x.com`)).status).toBe(200);
+    expect((await tarball(kept, `${L}@x.com`)).status).toBe(403);
+    expect((await tarball(kept, `${L}@other.com`)).status).toBe(200);
+
+    await boot(env);
+    expect((await tarball(legacy, `${L}@x.com`)).status).toBe(200);
+    expect((await tarball(kept, `${L}@x.com`)).status).toBe(403);
+  });
+
+  test("WORLDS_DEPLOYERS limits who may deploy or delete at all", async () => {
+    const outsider = `b${RUN}@x.com`;
+    await boot({ WORLDS_DEPLOYERS: ` ${OWNER.toUpperCase()} ,someone@else.com` });
+
+    const refused = await tarball(`${SITE}-new`, outsider);
+    expect(refused.status).toBe(403);
+    expect((await refused.json()).error.message).toBe("not allowed to deploy on this instance");
+    expect((await folder(`${SITE}-new`, outsider)).status).toBe(403);
+    expect((await mcpDeploy(outsider, `${SITE}-new`)).isError).toBe(true);
+    expect((await remove(SITE, outsider)).status).toBe(403);
+    expect((await tarball(`${SITE}-new`, SNAPSHOT)).status).toBe(403);
+
+    expect((await tarball(SITE, OWNER)).status).toBe(200);
+    expect((await remove(SITE, OWNER)).status).toBe(200);
   });
 });
