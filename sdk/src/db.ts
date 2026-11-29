@@ -15,6 +15,10 @@ export interface UpdateOpts {
   if_updated_at?: string;
 }
 
+export interface CreateOpts {
+  turnstile?: string; // a Cloudflare Turnstile widget's answer, for a collection whose rule sets `turnstile: true`
+}
+
 export interface Doc<T = any> {
   id: string;
   data: T;
@@ -34,7 +38,7 @@ export interface ChangeEvent<T = any> {
 }
 
 export interface Collection<T = any> {
-  create(data: T): Promise<Doc<T>>;
+  create(data: T, opts?: CreateOpts): Promise<Doc<T>>;
   get(id: string): Promise<Doc<T>>;
   update(id: string, patch: Partial<T>, opts?: UpdateOpts): Promise<Doc<T>>;
   replace(id: string, data: T): Promise<Doc<T>>; // creates the document under `id` when there is none
@@ -61,7 +65,8 @@ export function collection<T = any>(name: string, otherSite?: string): Collectio
   const readOnly = () => Promise.reject(new WorldsError("invalid_request", "cross-world access is read-only", 400));
 
   return {
-    create: (data: unknown) => (otherSite ? readOnly() : call("POST", base, data)),
+    create: (data: unknown, opts: CreateOpts = {}) =>
+      otherSite ? readOnly() : call("POST", base, data, opts.turnstile ? { headers: { "cf-turnstile-response": opts.turnstile } } : {}),
     get: (id: string) => call("GET", withSite(`${base}/${encodeURIComponent(id)}`)),
     update: (id: string, patch: unknown, opts: UpdateOpts = {}) => {
       if (otherSite) return readOnly();

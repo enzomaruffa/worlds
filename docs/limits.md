@@ -22,6 +22,8 @@ Quotas are floors — they can go up, never down for existing behavior.
 | Deploy bundle | 100MB, 2000 files |
 | Deploys per site | 60 / hour |
 | Writer token writes (open origin) | 600 / token / minute (operator override: `WORLDS_OPEN_TOKEN_WRITES_PER_MIN`) |
+| Visitor creates (open origin) | `per_ip_per_hour` per collection per address (default 20); 120 / address / hour across all sites (operator override: `WORLDS_OPEN_ANON_WRITES_PER_IP_PER_HOUR`); 2000 / site / hour (operator override: `WORLDS_OPEN_ANON_WRITES_PER_SITE_PER_HOUR`) |
+| Visitor documents (open origin) | `max_bytes` default 4096, `max_docs` default 10,000; without `fields`, 4 levels deep and 32 keys |
 | Asset size | 1GB (operator override: `WORLDS_ASSET_MAX_BYTES`) |
 | Assets per site | 4GB (operator override: `WORLDS_ASSETS_PER_SITE_BYTES`) |
 

@@ -32,6 +32,34 @@ export const allowTokenWrite = (token: string) =>
   take(`tokenwrite:${token}`, LIMITS.tokenWritesPerMinute, MINUTE, (oldest) =>
     new WorldsError("rate_limited", "token write rate limit exceeded", Math.ceil((MINUTE - (Date.now() - oldest)) / 1000)));
 
+export interface HourlyCap {
+  key: string;
+  max: number;
+  message: string;
+}
+
+// All or nothing: one full window refuses without spending the others. The returned
+// function gives the hits back, for a write that then didn't happen.
+export function reserveHourly(caps: HourlyCap[]): () => void {
+  const now = Date.now();
+  const live = caps.map((c) => {
+    const hits = (windows.get(`hourly:${c.key}`) ?? []).filter((t) => now - t < HOUR);
+    if (hits.length >= c.max) throw new WorldsError("rate_limited", c.message, Math.ceil((HOUR - (now - hits[0]!)) / 1000));
+    return hits;
+  });
+  caps.forEach((c, i) => {
+    live[i]!.push(now);
+    windows.set(`hourly:${c.key}`, live[i]!);
+  });
+  return () => {
+    for (const c of caps) {
+      const hits = windows.get(`hourly:${c.key}`);
+      const at = hits ? hits.lastIndexOf(now) : -1;
+      if (at >= 0) hits!.splice(at, 1);
+    }
+  };
+}
+
 export function takeQuota(kind: "ai" | "ai_image" | "slack" | "connect", user: string): void {
   const max =
     kind === "ai" ? LIMITS.aiCompletionsPerUserPerDay
@@ -48,7 +76,7 @@ export function takeQuota(kind: "ai" | "ai_image" | "slack" | "connect", user: s
 setInterval(() => {
   const now = Date.now();
   for (const [key, hits] of windows) {
-    const windowMs = key.startsWith("tokenwrite:") ? MINUTE : key.startsWith("deploy:") || key.startsWith("connect:") ? HOUR : DAY;
+    const windowMs = key.startsWith("tokenwrite:") ? MINUTE : key.startsWith("deploy:") || key.startsWith("connect:") || key.startsWith("hourly:") ? HOUR : DAY;
     if (hits.every((t) => now - t >= windowMs)) windows.delete(key);
   }
 }, 10 * 60 * 1000).unref?.();
