@@ -1836,7 +1836,7 @@ function rememberVoyager(handle) {
 }
 const randVoyager = () => (everJoined.length ? randOf(everJoined) : null);
 (async () => {
-  try { for (const it of (await voyagerStore.list({ limit: 200 })).items) if (it.data?.handle) rememberVoyager(it.data.handle); } catch { /* db down */ }
+  try { for (const it of (await voyagerStore.list({ limit: 100 })).items) if (it.data?.handle) rememberVoyager(it.data.handle); } catch { /* db down */ }
   try { const me = await worlds.me(); if (me?.handle) rememberVoyager(me.handle); } catch { /* identity unknown */ }
 })();
 
