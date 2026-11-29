@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { setEnv } from "./env";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,16 +35,13 @@ function textOf(state: Uint8Array): string {
   return d.get("root", Y.XmlText).toString();
 }
 
-const ENV_KEYS = ["WORLDS_DB", "DATABASE_URL", "WORLDS_DATA_DIR", "WORLDS_DEV", "WORLDS_DOC_IDLE_MS"] as const;
-const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+let restoreEnv: () => void;
 
 beforeAll(async () => {
   dataDir = await mkdtemp(join(tmpdir(), "world-docs-"));
-  process.env.WORLDS_DB = "sqlite";
-  process.env.DATABASE_URL = "docs-test.sqlite";
-  process.env.WORLDS_DATA_DIR = dataDir;
-  process.env.WORLDS_DEV = "1";
-  process.env.WORLDS_DOC_IDLE_MS = "200";
+  restoreEnv = setEnv({
+    WORLDS_DB: "sqlite", DATABASE_URL: "docs-test.sqlite", WORLDS_DATA_DIR: dataDir, WORLDS_DEV: "1", WORLDS_DOC_IDLE_MS: "200",
+  });
   db = await import("../server/db");
   await db.initDb();
   docs = await import("../server/docs");
@@ -57,11 +55,7 @@ afterAll(async () => {
   // runs until the per-site document cap trips, and the whole file fails on quota.
   await db.sql`DELETE FROM docs WHERE site = ${SITE}`.catch(() => {});
   await rm(dataDir, { recursive: true, force: true });
-  // Every test file shares this process, so later files must see the real environment.
-  for (const k of ENV_KEYS) {
-    if (savedEnv[k] === undefined) delete process.env[k];
-    else process.env[k] = savedEnv[k];
-  }
+  restoreEnv();
 });
 
 describe("doc room", () => {
