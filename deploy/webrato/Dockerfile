@@ -6,6 +6,7 @@ COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY sdk ./sdk
 COPY server ./server
+COPY cli ./cli
 COPY docs ./docs
 COPY spec ./spec
 COPY scripts ./scripts
