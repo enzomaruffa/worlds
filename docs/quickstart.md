@@ -84,8 +84,9 @@ deployed files and assets are served, plus `/worlds.js`; files and folders whose
 `.` (such as `.world.json`) are not. A page there can also read, and subscribe to, the
 site's own collections whose rule says `read: "public"`, plus `read: "signed-in"` ones for a
 visitor who signed in through the operator's optional Access sign-in (see `sdk.md`, "Public
-pages"). Nothing else is reachable on that host: no other collection or site, no writes,
-uploads, AI, channels or documents, and every other path gets the same 404. Setting the site back to `members` or
+pages"). Nothing else is reachable on that host: no other collection or site, no writes but a
+writer token's (see "Writing from a server"), no uploads, AI, channels or documents, and every
+other path gets the same 404. Setting the site back to `members` or
 `restricted` takes it off the open origin on the next request and closes its open sockets.
 
 ### Document schemas (`.world.json` → `docs`)
@@ -155,7 +156,8 @@ the deploy.
   the default.
 - `write`: `owner` limits create, update, replace, increment and delete to the owner and
   contributors. `token` also refuses browser sessions, so only an owner's API token can
-  write. `signed-in` and `anonymous` keep the default.
+  write here, and a writer token can on the open origin (see "Writing from a server").
+  `signed-in` and `anonymous` keep the default.
 - `create_only: true`: anyone may create, but only the owner and contributors may change or
   delete a document.
 - `fields`: the attribute rules from document schemas, one per top-level key. Undeclared keys
@@ -164,7 +166,7 @@ the deploy.
   document count.
 - `read: "public"` also serves the collection on the open origin, when the site is `public`.
   Documents there carry no `created_by`, unless the rule sets `expose_author: true`, which
-  shows the author's handle (never their email).
+  shows the author's handle (never their email), or `token:<label>` for a writer token's.
 - `per_ip_per_hour` and `turnstile` are accepted and stored for the public origin; the private
   origin does not use them.
 
@@ -176,6 +178,48 @@ viewer's cookie, so this keeps a page from publishing its own data.
 - `uploads.write`: `signed-in` (default) lets anyone signed in add a new file; `owner` limits
   it to the owner and contributors. Replacing an existing name or deleting a file always
   needs the owner or a contributor.
+
+### Writing from a server
+
+A job outside the browser, like a game server or a status check, writes into a public site with
+a writer token. The owner mints one per job, scoped to one site, some collections and some ops
+(`create`, `upsert`, `patch`, `delete`):
+
+```sh
+worlds token create --site status-page --collections servers --ops upsert --label "status job"
+```
+
+The collection's rule has to let tokens write:
+
+```json
+{"collections": {"servers": {"read": "public", "write": "token", "fields": {"players": {"type": "number"}}}}}
+```
+
+The job then writes on the open origin, naming the site in `x-worlds-site`:
+
+```sh
+curl -X PUT https://static.example.com/api/v1/db/servers/main \
+  -H "authorization: Bearer $WORLDS_TOKEN" \
+  -H "x-worlds-site: status-page" \
+  -H "content-type: application/json" \
+  -d '{"players": 12}'
+```
+
+- `POST /api/v1/db/<col>` creates (`create`). `PUT …/<col>/<id>` creates the document under
+  that id, or replaces it if it exists (`upsert`), so a job keeps one document per key without
+  reading first. `PATCH` merges (`patch`) and `DELETE` deletes (`delete`). A new id is 1-128
+  letters, digits, `_`, `.`, `:` or `-`.
+- The rule must say `write: "token"` or `"anonymous"`. Its `fields`, `max_bytes`, `max_docs` and
+  `create_only` apply as they do on the private origin. Under `create_only` a token can create
+  documents but not replace, patch or delete them.
+- A missing, invalid, expired or revoked token gets 401 `unauthorized`. So does an owner token,
+  which only works on the private origin, and a writer token sent to the private origin.
+- Anything a valid token may not do (another site, collection or op, or a collection whose rule
+  doesn't let tokens write) gets the open origin's plain 404.
+- A token's documents record `created_by: "token:<id>"`. The open origin hides it, or under
+  `expose_author` shows `token:<label>`, so label the token the way it should appear.
+- Subscribers on both origins see these writes like any other. Each token may write 600 times
+  a minute (then 429 `rate_limited`), and a request body is at most 256KB plus 4KB.
 
 ## Connectors (operator setup)
 

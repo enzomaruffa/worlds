@@ -192,6 +192,7 @@ export const LIMITS = {
   assetBytes: 1024 * 1024 * 1024,
   assetsPerSiteBytes: 4 * 1024 * 1024 * 1024,
   assetChunkBytes: 64 * 1024 * 1024,
+  tokenWritesPerMinute: 600,
 };
 
 function positiveEnv(name: string): number | undefined {
@@ -202,3 +203,4 @@ function positiveEnv(name: string): number | undefined {
 // Applied after the literal so build:docs can still print the defaults.
 LIMITS.assetBytes = positiveEnv("WORLDS_ASSET_MAX_BYTES") ?? LIMITS.assetBytes;
 LIMITS.assetsPerSiteBytes = positiveEnv("WORLDS_ASSETS_PER_SITE_BYTES") ?? LIMITS.assetsPerSiteBytes;
+LIMITS.tokenWritesPerMinute = positiveEnv("WORLDS_OPEN_TOKEN_WRITES_PER_MIN") ?? LIMITS.tokenWritesPerMinute;
