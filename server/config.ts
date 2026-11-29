@@ -104,4 +104,16 @@ export const LIMITS = {
   connectCallsPerUserPerDay: 100,
   // The daily per-user cap does nothing about thirty people on one board at once.
   connectCallsPerSitePerHour: 200,
+  assetBytes: 1024 * 1024 * 1024,
+  assetsPerSiteBytes: 4 * 1024 * 1024 * 1024,
+  assetChunkBytes: 64 * 1024 * 1024,
 };
+
+function positiveEnv(name: string): number | undefined {
+  const n = Math.floor(Number(process.env[name]));
+  return n > 0 ? n : undefined;
+}
+
+// Applied after the literal so build:docs can still print the defaults.
+LIMITS.assetBytes = positiveEnv("WORLDS_ASSET_MAX_BYTES") ?? LIMITS.assetBytes;
+LIMITS.assetsPerSiteBytes = positiveEnv("WORLDS_ASSETS_PER_SITE_BYTES") ?? LIMITS.assetsPerSiteBytes;

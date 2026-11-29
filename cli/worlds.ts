@@ -223,6 +223,113 @@ async function cmdToken(sub?: string, id?: string): Promise<void> {
   fail("usage: worlds token list | create --site <s> --collections a,b --ops create,upsert | revoke <id>");
 }
 
+const CHUNK_BYTES = 64 * 1024 * 1024;
+const MB = 1024 * 1024;
+
+async function sha256File(file: string): Promise<string> {
+  const hasher = new Bun.CryptoHasher("sha256");
+  for await (const chunk of Bun.file(file).stream()) hasher.update(chunk);
+  return hasher.digest("hex");
+}
+
+class HttpError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+// Worth another try: the connection dropped, the offset moved under us, or the server hiccuped.
+const retryable = (e: unknown) => !(e instanceof HttpError) || e.status === 409 || e.status === 429 || e.status >= 500;
+
+async function uploadOffset(id: string): Promise<number> {
+  const res = await fetch(`${API}/api/v1/assets/uploads/${id}`, { method: "HEAD", headers: await authHeaders() });
+  if (!res.ok) throw new HttpError(res.status, `HEAD ${res.status}`);
+  return Number(res.headers.get("upload-offset"));
+}
+
+async function sendChunk(id: string, file: string, offset: number, end: number): Promise<number> {
+  const res = await fetch(`${API}/api/v1/assets/uploads/${id}`, {
+    method: "PATCH",
+    headers: { ...(await authHeaders()), "upload-offset": String(offset), "content-type": "application/offset+octet-stream" },
+    // A file-slice Blob body hangs Bun 1.3 fetch, so the chunk is read into memory.
+    body: await Bun.file(file).slice(offset, end).arrayBuffer(),
+  });
+  const data = (await res.json().catch(() => ({}))) as { offset?: number; error?: { code?: string; message?: string } };
+  if (!res.ok) throw new HttpError(res.status, `${data.error?.code ?? res.status}: ${data.error?.message ?? "chunk failed"}`);
+  return Number(data.offset);
+}
+
+async function pushAsset(site: string, file: string, path: string): Promise<void> {
+  const f = Bun.file(file);
+  if (!(await f.exists())) fail(`no such file: ${file}`);
+  const size = f.size;
+  const sha256 = await sha256File(file);
+  const start = await api("POST", `/api/v1/assets/${site}`, { path, size, sha256 });
+  if (start.exists) return console.log(`= ${path} unchanged`);
+
+  const id = String(start.upload_id);
+  let offset = Number(start.offset);
+  const resumedAt = offset;
+  if (offset > 0) console.log(`  resuming ${path} at ${(offset / MB).toFixed(1)} MB`);
+  const t0 = performance.now();
+  const progress = () => {
+    const pct = size ? Math.floor((offset * 100) / size) : 100;
+    const secs = (performance.now() - t0) / 1000;
+    const rate = secs > 0 ? (offset - resumedAt) / MB / secs : 0;
+    process.stdout.write(`\r  ${path}  ${String(pct).padStart(3)}%  ${rate.toFixed(1)} MB/s   `);
+  };
+  progress();
+  let attempt = 0;
+  while (offset < size) {
+    try {
+      offset = await sendChunk(id, file, offset, Math.min(offset + CHUNK_BYTES, size));
+      attempt = 0;
+      progress();
+    } catch (e) {
+      if (!retryable(e) || ++attempt > 5) {
+        process.stdout.write("\n");
+        fail(`${path}: ${(e as Error).message}${attempt > 5 ? " (gave up after 5 retries)" : ""}`);
+      }
+      await Bun.sleep(1000 * 2 ** (attempt - 1));
+      offset = await uploadOffset(id).catch(() => offset);
+    }
+  }
+  const done = await api("POST", `/api/v1/assets/uploads/${id}/complete`, {});
+  process.stdout.write("\n");
+  console.log(`✓ ${path}  ${(size / MB).toFixed(1)} MB  ${done.url}`);
+}
+
+async function cmdAssets(args: string[]): Promise<void> {
+  const [sub, site, ...rest] = args;
+  const usage = "usage: worlds assets push <site> <file…> [--prefix dir/] | ls <site> | rm <site> <path>";
+  if (!site) fail(usage);
+  if (sub === "push") {
+    const i = rest.indexOf("--prefix");
+    let prefix = i >= 0 ? (rest[i + 1] ?? "") : "";
+    if (prefix && !prefix.endsWith("/")) prefix += "/";
+    const files = i >= 0 ? [...rest.slice(0, i), ...rest.slice(i + 2)] : rest;
+    if (!files.length) fail(usage);
+    for (const file of files) await pushAsset(site, file, `${prefix}${basename(file)}`);
+    return;
+  }
+  if (sub === "ls") {
+    const items = (await api("GET", `/api/v1/assets/${site}`)).items as { path: string; size: number; sha256: string; updated_at: string }[];
+    if (!items.length) return console.log(`no assets on ${site} yet — \`worlds assets push ${site} <file>\``);
+    for (const a of items) {
+      console.log(`${a.path.padEnd(40)} ${`${(a.size / MB).toFixed(1)} MB`.padStart(10)}  ${a.sha256.slice(0, 12)}  ${a.updated_at.slice(0, 10)}`);
+    }
+    return;
+  }
+  if (sub === "rm") {
+    const path = rest[0];
+    if (!path) fail(usage);
+    const out = await api("DELETE", `/api/v1/assets/${site}/${path.split("/").map(encodeURIComponent).join("/")}`);
+    console.log(out.deleted ? `✓ removed ${path}` : `nothing at ${path}`);
+    return;
+  }
+  fail(usage);
+}
+
 const [cmd, arg, flag] = process.argv.slice(2);
 switch (cmd) {
   case "init": await cmdInit(arg); break;
@@ -232,6 +339,7 @@ switch (cmd) {
   case "open": await cmdOpen(arg); break;
   case "login": await cmdLogin(arg === "--token" ? (flag ?? "") : undefined); break;
   case "token": await cmdToken(arg, flag); break;
+  case "assets": await cmdAssets(process.argv.slice(3)); break;
   default:
     console.log(`worlds — deploy a folder, get a website
 
@@ -246,6 +354,10 @@ switch (cmd) {
   worlds token create --site <s> --collections a,b --ops create,upsert [--label l] [--expires-days n]
                          a writer token for a site you own (printed once)
   worlds token revoke <id>      revoke one of your tokens
+  worlds assets push <site> <file…> [--prefix dir/]
+                         upload big files (resumable) served at /<prefix><name>; needs an owner token
+  worlds assets ls <site>       a site's assets
+  worlds assets rm <site> <path>   remove one
 
 server: ${API} (override with WORLDS_URL)`);
 }

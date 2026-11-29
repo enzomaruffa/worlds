@@ -1,5 +1,5 @@
-import { mkdir, rename, rm, readdir, stat } from "node:fs/promises";
-import { join, normalize } from "node:path";
+import { lstat, mkdir, rename, rm, rmdir, readdir, stat } from "node:fs/promises";
+import { dirname, join, normalize } from "node:path";
 import { tmpdir } from "node:os";
 import { config } from "./config";
 import { WorldsError } from "./errors";
@@ -18,6 +18,12 @@ export interface UploadInfo {
   uploaded_at: string;
 }
 
+export interface AssetInfo {
+  path: string;
+  size: number;
+  mtime: number; // epoch ms
+}
+
 // Storage is behind this seam so sites + uploads can live on local disk, an S3
 // bucket, or both (a LayeredBlobStore reads local-then-remote). Reads return a
 // normalized Stored so any backend serves identically.
@@ -33,6 +39,13 @@ export interface BlobStore {
   uploadsBytes(site: string): Promise<number>;
   // Everything stored under a site — its files and its uploads.
   removeSite(site: string): Promise<void>;
+  // Assets sit beside a site's files and outlive its deploys.
+  readAsset(site: string, path: string): Promise<Stored | null>;
+  listAssets(site: string): Promise<AssetInfo[]>;
+  // Takes a finished local file and makes it the asset; the file is gone afterwards.
+  putAsset(site: string, path: string, file: string): Promise<void>;
+  deleteAsset(site: string, path: string): Promise<boolean>;
+  removeSiteAssets(site: string): Promise<void>;
 }
 
 // Reject path traversal; join into a clean relative key/path. The check has to run on
@@ -51,6 +64,7 @@ export class LocalBlobStore implements BlobStore {
   async init() {
     await mkdir(join(this.root, "sites"), { recursive: true });
     await mkdir(join(this.root, "uploads"), { recursive: true });
+    await mkdir(join(this.root, "assets"), { recursive: true });
     await mkdir(join(this.root, "staging"), { recursive: true });
   }
 
@@ -58,7 +72,7 @@ export class LocalBlobStore implements BlobStore {
     return join(this.root, "staging", crypto.randomUUID());
   }
 
-  private abs(kind: "sites" | "uploads", site: string, rest = ""): string {
+  private abs(kind: "sites" | "uploads" | "assets", site: string, rest = ""): string {
     return join(this.root, kind, safeRel(site, rest));
   }
 
@@ -139,6 +153,48 @@ export class LocalBlobStore implements BlobStore {
   async removeSite(site: string): Promise<void> {
     await rm(this.abs("sites", site), { recursive: true, force: true });
     await rm(this.abs("uploads", site), { recursive: true, force: true });
+  }
+
+  readAsset(site: string, path: string): Promise<Stored | null> {
+    return this.read(this.abs("assets", site, path));
+  }
+
+  async listAssets(site: string): Promise<AssetInfo[]> {
+    const walk = async (dir: string, base: string): Promise<AssetInfo[]> => {
+      const names = await readdir(dir).catch(() => [] as string[]);
+      const out = await Promise.all(names.map(async (name) => {
+        const s = await lstat(join(dir, name));
+        const rel = base ? `${base}/${name}` : name;
+        if (s.isDirectory()) return walk(join(dir, name), rel);
+        return s.isFile() ? [{ path: rel, size: s.size, mtime: s.mtime.getTime() }] : [];
+      }));
+      return out.flat();
+    };
+    return (await walk(this.abs("assets", site), "")).sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  async putAsset(site: string, path: string, file: string): Promise<void> {
+    const target = this.abs("assets", site, path);
+    await mkdir(dirname(target), { recursive: true });
+    await rename(file, target);
+  }
+
+  async deleteAsset(site: string, path: string): Promise<boolean> {
+    const target = this.abs("assets", site, path);
+    try {
+      await rm(target);
+    } catch {
+      return false;
+    }
+    const root = this.abs("assets", site);
+    for (let dir = dirname(target); dir.startsWith(`${root}/`); dir = dirname(dir)) {
+      if (!(await rmdir(dir).then(() => true, () => false))) break;
+    }
+    return true;
+  }
+
+  async removeSiteAssets(site: string): Promise<void> {
+    await rm(this.abs("assets", site), { recursive: true, force: true });
   }
 }
 
@@ -264,6 +320,39 @@ export class S3BlobStore implements BlobStore {
     await this.deletePrefix(`sites/${safeRel(site)}/`);
     await this.deletePrefix(`uploads/${safeRel(site)}/`);
   }
+
+  readAsset(site: string, path: string): Promise<Stored | null> {
+    return this.read(`assets/${safeRel(site, path)}`);
+  }
+
+  async listAssets(site: string): Promise<AssetInfo[]> {
+    const prefix = `assets/${safeRel(site)}/`;
+    const contents = await this.listAll(prefix).catch(() => []);
+    return contents
+      .filter((o) => o.key && !o.key.endsWith("/"))
+      .map((o) => ({ path: o.key!.slice(prefix.length), size: o.size ?? 0, mtime: new Date(o.lastModified ?? Date.now()).getTime() }))
+      .sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  async putAsset(site: string, path: string, file: string): Promise<void> {
+    await (await this.client()).file(`assets/${safeRel(site, path)}`).write(Bun.file(file));
+    await rm(file, { force: true });
+  }
+
+  async deleteAsset(site: string, path: string): Promise<boolean> {
+    const f = (await this.client()).file(`assets/${safeRel(site, path)}`);
+    try {
+      if (!(await f.exists())) return false;
+      await f.delete();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async removeSiteAssets(site: string): Promise<void> {
+    await this.deletePrefix(`assets/${safeRel(site)}/`);
+  }
 }
 
 // Two sources at once: writes go to `primary` (e.g. S3); reads fall through
@@ -315,6 +404,28 @@ export class LayeredBlobStore implements BlobStore {
     // Both layers, as deleteUpload does: reads fall through, so a site left in the
     // fallback would keep serving after its owner deleted it.
     await Promise.all([this.primary.removeSite(site), this.fallback.removeSite(site)]);
+  }
+  async readAsset(site: string, path: string): Promise<Stored | null> {
+    return (await this.primary.readAsset(site, path)) ?? this.fallback.readAsset(site, path);
+  }
+  async listAssets(site: string): Promise<AssetInfo[]> {
+    const primary = await this.primary.listAssets(site);
+    const seen = new Set(primary.map((a) => a.path));
+    const merged = [...primary, ...(await this.fallback.listAssets(site)).filter((a) => !seen.has(a.path))];
+    return merged.sort((a, b) => a.path.localeCompare(b.path));
+  }
+  putAsset(site: string, path: string, file: string): Promise<void> {
+    return this.primary.putAsset(site, path, file);
+  }
+  async deleteAsset(site: string, path: string): Promise<boolean> {
+    const [inPrimary, inFallback] = await Promise.all([
+      this.primary.deleteAsset(site, path),
+      this.fallback.deleteAsset(site, path),
+    ]);
+    return inPrimary || inFallback;
+  }
+  async removeSiteAssets(site: string): Promise<void> {
+    await Promise.all([this.primary.removeSiteAssets(site), this.fallback.removeSiteAssets(site)]);
   }
 }
 

@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { store } from "./blobstore";
 import { serveStored } from "./serve";
 import { spaFallback } from "./sites";
+import { serveAsset } from "./assets";
 
 // Caching: code/text (html/js/css/…) gets `no-cache` (revalidate every load) so
 // overwrite-deploys propagate INSTANTLY; the ETag keeps that cheap — unchanged
@@ -32,6 +33,9 @@ export async function serveSite(req: Request, site: string, pathname: string): P
   };
 
   let res = await tryServe(path);
+  if (res) return res;
+
+  res = await serveAsset(req, site, path, cacheControl(path));
   if (res) return res;
 
   // Extensionless pretty paths: /about -> /about.html, then /about/index.html.

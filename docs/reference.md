@@ -846,6 +846,9 @@ Quotas are floors: they can go up, never down for existing behavior.
 | `connectArgsBytes` | 64 KB |
 | `connectCallsPerUserPerDay` | 100 |
 | `connectCallsPerSitePerHour` | 200 |
+| `assetBytes` | 1 GB |
+| `assetsPerSiteBytes` | 4 GB |
+| `assetChunkBytes` | 64 MB |
 
 Reserved site names (cannot be deployed to): `api`, `www`, `home`, `hello`, `assets`, `uploads`, `list`, `mcp`, `docs`, `u`.
 

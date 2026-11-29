@@ -21,6 +21,26 @@ Quotas are floors — they can go up, never down for existing behavior.
 | Documents per site | 200 (operator override: `WORLDS_DOCS_PER_SITE`) |
 | Deploy bundle | 100MB, 2000 files |
 | Deploys per site | 60 / hour |
+| Asset size | 1GB (operator override: `WORLDS_ASSET_MAX_BYTES`) |
+| Assets per site | 4GB (operator override: `WORLDS_ASSETS_PER_SITE_BYTES`) |
+
+## Large files (assets)
+
+A deploy bundle tops out at 100MB, and Cloudflare refuses a request body much bigger than that anyway. Files up to 1GB (a modpack zip, a game build) go up as assets instead:
+
+```sh
+worlds assets push mysite Gearhive-client.zip --prefix play/   # → /play/Gearhive-client.zip
+worlds assets ls mysite
+worlds assets rm mysite play/Gearhive-client.zip
+```
+
+- An asset is served at its path on the site, with the same caching and `Range` support as a bundled file. When the bundle has a file at the same path, the bundle wins.
+- Assets survive redeploys. Deleting the site deletes them.
+- The CLI sends 64MB chunks and picks up where it stopped if the connection drops or you run it again. A file whose SHA-256 matches what is already there is skipped.
+- Only the site owner can push, list or remove assets, and only with an owner token (`worlds login --token`). A browser session cannot.
+- Paths are up to 8 segments of letters, digits, `_`, `.`, `-` and spaces, at most 512 characters. No segment may start with `.`.
+
+Under the CLI: `POST /api/v1/assets/<site>` with `{path, size, sha256}` returns `{exists: true}` or `{upload_id, offset}`. Each `PATCH /api/v1/assets/uploads/<id>` sends up to 64MB as `application/offset+octet-stream` with an `Upload-Offset` header (a wrong offset is `409` with the current `offset`). `HEAD` on the same URL returns `Upload-Offset`, and `POST …/<id>/complete` checks the SHA-256 and publishes the file. An unfinished upload nobody touches for 24 hours is dropped.
 
 ## The forever-compat contract
 
