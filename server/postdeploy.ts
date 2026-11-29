@@ -99,7 +99,7 @@ async function capture(url: string): Promise<Blob | null> {
 // Capture over localhost with a render token (works behind the google sign-in wall);
 // in subdomain mode fall back to the public URL + token.
 function shotUrl(site: string): string {
-  const token = mintRenderToken();
+  const token = mintRenderToken(site);
   if (config.routing === "path") return `http://localhost:${config.port}/app/${site}/?__render=${token}`;
   const u = new URL(siteUrl(site));
   u.searchParams.set("__render", token);

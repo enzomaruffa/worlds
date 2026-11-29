@@ -1,14 +1,14 @@
 import { join } from "node:path";
 import { config, LIMITS } from "./config";
 import { WorldsError, asWorldsError, json, jsonError } from "./errors";
-import { bearerToken, identityFrom, requireCsrf } from "./identity";
+import { bearerToken, identityFrom, requireCsrf, type Identity } from "./identity";
 import { authenticate, handleAdminTokens } from "./tokens";
 import { store } from "./blobstore";
 import { initDb, sql, requireDb, onDbReady } from "./db";
 import { handleDeploy, handleDeployFolder, SITE_NAME } from "./deploy";
 import { handleDeleteSite } from "./remove";
 import { serveSite, siteNotFound } from "./staticsite";
-import { getSiteOr404, listSites, publicSite, siteUrl, bumpVisit, getSite, CATEGORIES } from "./sites";
+import { getViewableSiteOr404, listSites, publicSite, siteUrl, bumpVisit, getSite, CATEGORIES } from "./sites";
 import * as dbapi from "./dbapi";
 import * as docs from "./docs";
 import * as uploads from "./uploads";
@@ -19,12 +19,14 @@ import { universe, universeEntry, creator } from "./universe";
 import { resolveProfile, updateProfile, overlayCreators } from "./profile";
 import { handleMcp } from "./mcp";
 import { handleAssets, startStagingSweep } from "./assets";
-import { handleAuth, sessionFrom, validRenderToken, snapshotSetCookie } from "./auth";
+import { handleAuth, sessionFrom, renderTokenSite, snapshotSetCookie } from "./auth";
 import { seedWorlds } from "./seed";
 import { isContributor } from "./ownership";
 import { websocket, type SocketData } from "./ws";
 import { timestampKeysetBefore } from "./dialect";
 import { bareHost, foreignOrigin, isLoopback } from "./origin";
+import { canView, readableSite, requireView, viewableSql, viewerParam } from "./access";
+import { handleAdminSites } from "./sharing";
 
 await store.init();
 startStagingSweep();
@@ -83,6 +85,18 @@ function siteFromRequest(req: Request, url: URL): string {
     : siteFromHost(req.headers.get("host") ?? "");
   return SITE_NAME.test(site) ? site : "home";
 }
+
+// Only gateway mode lets a request through without an identity (the proxy normally
+// supplies one); such a request sees what a signed-in member would.
+function viewerOf(req: Request): Identity | null {
+  try {
+    return identityFrom(req);
+  } catch {
+    return null;
+  }
+}
+
+const EMPTY_LIST = { items: [], next_cursor: null };
 
 function loader(file: string, immutable: boolean): Promise<Response | null> {
   const f = Bun.file(join(SDK_DIR, file));
@@ -169,11 +183,12 @@ async function api(req: Request, url: URL, site: string): Promise<Response> {
     }
   }
   if (p[0] === "site" && method === "GET") {
-    const s = await getSite(site);
+    const s = (await canView(viewerOf(req), site)) ? await getSite(site) : null;
     return json({ name: site, url: siteUrl(site), status: s?.status ?? "live" });
   }
   if (p[0] === "admin" && p[1] === "tokens") return handleAdminTokens(req, p.slice(2));
   if (p[0] === "assets") return handleAssets(req, p.slice(1));
+  if (p[0] === "admin" && p[1] === "sites") return handleAdminSites(req, p.slice(2));
   if (p[0] === "deploy" && method === "POST") return handleDeploy(req);
   if (p[0] === "deploy-folder" && method === "POST") return handleDeployFolder(req);
 
@@ -182,17 +197,18 @@ async function api(req: Request, url: URL, site: string): Promise<Response> {
   // activity feed needs and cannot assemble from N per-site calls.
   if (p[0] === "deploys" && p.length === 1 && method === "GET") {
     requireDb();
+    const who = viewerOf(req);
     const limit = dbapi.clampLimit(url.searchParams.get("limit"));
     const cursor = url.searchParams.get("cursor");
-    let where = "";
-    const args: unknown[] = [];
+    const args: unknown[] = [viewerParam(who)];
+    let where = `WHERE site IN (SELECT name FROM sites WHERE ${viewableSql(who, 1)})`;
     if (cursor) {
       const raw = Buffer.from(cursor, "base64").toString();
       const at = raw.slice(0, raw.indexOf("|"));
       const id = raw.slice(raw.indexOf("|") + 1);
       if (!at || !id) throw new WorldsError("invalid_request", "bad cursor");
       args.push(at, id);
-      where = `WHERE ${timestampKeysetBefore("at", "deploy_id", "$1", "$2")}`;
+      where += ` AND ${timestampKeysetBefore("at", "deploy_id", "$2", "$3")}`;
     }
     const rows = (await sql.unsafe(
       `SELECT deploy_id, site, by_handle, by_name, files, bytes, at FROM deploys
@@ -220,6 +236,7 @@ async function api(req: Request, url: URL, site: string): Promise<Response> {
     requireDb();
     if (p.length === 1 && method === "GET") {
       const items = (await listSites({
+        viewer: viewerOf(req),
         creator: url.searchParams.get("creator") ?? undefined,
         search: url.searchParams.get("q") ?? undefined,
         limit: dbapi.clampLimit(url.searchParams.get("limit")),
@@ -229,12 +246,12 @@ async function api(req: Request, url: URL, site: string): Promise<Response> {
     }
     if (p.length === 2 && method === "DELETE") return handleDeleteSite(req, p[1]!);
     if (p.length === 2 && method === "GET") {
-      const entry = universeEntry(await getSiteOr404(p[1]!));
+      const entry = universeEntry(await getViewableSiteOr404(viewerOf(req), p[1]!));
       await overlayCreators([entry]); // the display handle, as the list endpoint returns
       return json(entry);
     }
     if (p.length === 3 && p[2] === "deploys" && method === "GET") {
-      await getSiteOr404(p[1]!);
+      await getViewableSiteOr404(viewerOf(req), p[1]!);
       const rows = await sql`
         SELECT deploy_id, by_handle, by_name, files, bytes, at FROM deploys
         WHERE site = ${p[1]} ORDER BY at DESC LIMIT 50`;
@@ -256,9 +273,10 @@ async function api(req: Request, url: URL, site: string): Promise<Response> {
     // home's collections mirror platform state; only the platform writes them.
     if (method !== "GET" && site === "home") throw new WorldsError("forbidden", "home is read-only");
     const who = identityFrom(req);
-    // Cross-world READS are open by default (?site=other) — writes always stay
-    // Host-scoped. Inside the trust boundary hiding reads would be theater.
-    const readSite = url.searchParams.get("site") || site;
+    // Cross-world READS are open to anyone who can view the other site (?site=other) —
+    // writes always stay Host-scoped.
+    const readSite = await readableSite(who, url.searchParams.get("site") || site);
+    if (method !== "GET") await requireView(who, site);
     if (p.length === 1 && method === "GET") return dbapi.listCollections(readSite, who);
     const collection = p[1]!;
     if (p.length === 2) {
@@ -279,8 +297,10 @@ async function api(req: Request, url: URL, site: string): Promise<Response> {
   }
 
   if (p[0] === "uploads") {
+    const who = viewerOf(req);
+    if (method === "GET") return (await canView(who, site)) ? uploads.listUploads(site) : json(EMPTY_LIST);
+    await requireView(who, site);
     if (method === "POST") return uploads.putUpload(req, site);
-    if (method === "GET") return uploads.listUploads(site);
     if (method === "DELETE" && p[1]) return uploads.deleteUpload(req, site, p[1]);
   }
 
@@ -288,7 +308,10 @@ async function api(req: Request, url: URL, site: string): Promise<Response> {
   if (p[0] === "docs") {
     if (method !== "GET") requireCsrf(req);
     const who = identityFrom(req);
-    if (p.length === 1 && method === "GET") return json({ items: await docs.listDocs(site), next_cursor: null });
+    if (p.length === 1 && method === "GET") {
+      return json((await canView(who, site)) ? { items: await docs.listDocs(site), next_cursor: null } : EMPTY_LIST);
+    }
+    await requireView(who, site);
     const name = p[1]!;
     if (p.length === 2 && method === "DELETE") {
       // Writes are open to anyone signed in (the schema is the guard); deleting is not.
@@ -328,19 +351,27 @@ async function api(req: Request, url: URL, site: string): Promise<Response> {
   if (p[0] === "ai") {
     if (p[1] === "complete" && method === "POST") return ai.complete(req);
     if (p[1] === "embed" && method === "POST") return ai.embed(req);
-    if (p[1] === "image" && method === "POST") return ai.image(req, site);
+    if (p[1] === "image" && method === "POST") {
+      await requireView(identityFrom(req), site);
+      return ai.image(req, site);
+    }
     if (p[1] === "models" && method === "GET") return ai.models();
   }
 
-  if (p[0] === "notify" && p[1] === "slack" && method === "POST") return notifySlack(req, site);
+  if (p[0] === "notify" && p[1] === "slack" && method === "POST") {
+    await requireView(identityFrom(req), site);
+    return notifySlack(req, site);
+  }
 
   if (p[0] === "connect") {
-    if (p.length === 1 && method === "GET") return connect.list(req, site);
-    if (p.length === 3 && p[2] === "tools" && method === "GET") return connect.tools(req, site, p[1]!);
-    if (p.length === 3 && p[2] === "call" && method === "POST") return connect.call(req, site, p[1]!);
+    // A site the caller cannot view has no grants, exactly like a site that does not exist.
+    const from = await readableSite(identityFrom(req), site);
+    if (p.length === 1 && method === "GET") return connect.list(req, from);
+    if (p.length === 3 && p[2] === "tools" && method === "GET") return connect.tools(req, from, p[1]!);
+    if (p.length === 3 && p[2] === "call" && method === "POST") return connect.call(req, from, p[1]!);
   }
-  if (p[0] === "universe" && method === "GET") return universe();
-  if (p[0] === "creators" && p[1] && method === "GET") return creator(p[1]);
+  if (p[0] === "universe" && method === "GET") return universe(viewerOf(req));
+  if (p[0] === "creators" && p[1] && method === "GET") return creator(viewerOf(req), p[1]);
   if (p[0] === "beacon" && p[1] === "visit" && method === "POST") {
     // sendBeacon can't set headers, so path mode has to name its site in the body.
     // Subdomain mode already knows it from the Host — prefer that, so a page can't
@@ -350,7 +381,7 @@ async function api(req: Request, url: URL, site: string): Promise<Response> {
       const body = (await req.json().catch(() => ({}))) as { site?: string };
       target = typeof body.site === "string" ? body.site : site;
     }
-    if (target && target !== "home") await bumpVisit(target);
+    if (target && target !== "home" && (await canView(viewerOf(req), target))) await bumpVisit(target);
     return new Response(null, { status: 204 });
   }
   if (p[0] === "meta" && method === "GET") {
@@ -419,11 +450,12 @@ const server = Bun.serve<SocketData, never>({
         if (!health && !bearer && !session) {
           // headless screenshot bot: a valid render token → brief snapshot session, then
           // redirect to the clean URL so the captured page (and its API calls) are authed.
-          if (validRenderToken(url.searchParams.get("__render"))) {
+          const renderSite = renderTokenSite(url.searchParams.get("__render"));
+          if (renderSite) {
             url.searchParams.delete("__render");
             return new Response(null, {
               status: 302,
-              headers: { location: `${url.pathname}${url.search}`, "set-cookie": snapshotSetCookie() },
+              headers: { location: `${url.pathname}${url.search}`, "set-cookie": snapshotSetCookie(renderSite) },
             });
           }
           if (req.method === "GET" && (req.headers.get("accept") ?? "").includes("text/html")) {
@@ -443,6 +475,7 @@ const server = Bun.serve<SocketData, never>({
       // games see them as a second, different player.
       if (url.pathname === "/api/v1/socket") {
         const raw = identityFrom(req);
+        await requireView(raw, site);
         const prof = await resolveProfile(raw.handle, raw.email);
         const who = { email: raw.email, handle: prof.handle, name: prof.name, avatar: prof.avatar_url };
         if (srv.upgrade(req, { data: { who, site, subs: new Map() } })) return undefined as never;
@@ -466,7 +499,10 @@ const server = Bun.serve<SocketData, never>({
 
       if (url.pathname.startsWith("/u/")) {
         const [, , uSite, ...rest] = url.pathname.split("/");
-        if (uSite && rest.length) return await uploads.serveUpload(req, uSite, rest.join("/"));
+        if (uSite && rest.length) {
+          if (!(await canView(viewerOf(req), uSite))) throw new WorldsError("not_found", "no such upload");
+          return await uploads.serveUpload(req, uSite, rest.join("/"));
+        }
       }
 
       // A creator's public profile + the worlds they've shipped. The handle is
@@ -488,6 +524,7 @@ const server = Bun.serve<SocketData, never>({
           const path = `/${rest.join("/")}`;
           if (appSite === "hello") return (await serveBundled(TUTORIAL_DIR, path)) ?? siteNotFound("hello");
           if (appSite === "docs") return (await serveBundled(DOCSITE_DIR, path)) ?? siteNotFound("docs");
+          if (!(await canView(viewerOf(req), appSite))) return siteNotFound(appSite);
           return (await serveSite(req, appSite, path)) ?? siteNotFound(appSite);
         }
       }
@@ -521,6 +558,7 @@ const server = Bun.serve<SocketData, never>({
         return siteNotFound("home");
       }
 
+      if (!(await canView(viewerOf(req), pageSite))) return siteNotFound(pageSite);
       const res = await serveSite(req, pageSite, url.pathname);
       return res ?? siteNotFound(pageSite);
     } catch (e) {

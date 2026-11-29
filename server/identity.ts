@@ -8,6 +8,7 @@ export interface Identity {
   name: string;
   avatar: string;
   via?: "cookie" | "token" | "gateway" | "dev";
+  snapshot?: string; // the one site a screenshot session may look at
 }
 
 // Deterministic avatar from the email (Gravatar if they have one, identicon
@@ -74,7 +75,9 @@ export function identityFrom(req: Request): Identity {
   // google: our signed session cookie carries the verified Google identity.
   const s = sessionFrom(req);
   if (!s) throw new WorldsError("unauthorized", "sign in required");
-  return { ...mk(s.email, s.name, s.picture), via: "cookie" };
+  const who: Identity = { ...mk(s.email, s.name, s.picture), via: "cookie" };
+  if (s.snapshot && s.site) who.snapshot = s.site;
+  return who;
 }
 
 // Site pages share the platform origin and the viewer's cookie, so admin actions

@@ -4,7 +4,7 @@ import { WorldsError, json } from "./errors";
 import { asText, jsonArg, jsonParam, NOW } from "./dialect";
 import { COLLECTION } from "./dbapi";
 import { bearerToken, rememberBearer, requireOwnerToken, tokenIdentity, type Identity } from "./identity";
-import { getSiteOr404 } from "./sites";
+import { getViewableSiteOr404 } from "./sites";
 import { ownerEmail, requireSiteOwner } from "./ownership";
 
 // wt_<id>_<secret>: id is 16 hex chars, secret is 32 random bytes as base64url (which
@@ -169,7 +169,7 @@ export async function handleAdminTokens(req: Request, rest: string[]): Promise<R
     const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body || typeof body !== "object") throw new WorldsError("invalid_request", "expected a JSON object");
     if (typeof body.site !== "string") throw new WorldsError("invalid_request", "site is required");
-    requireSiteOwner(await getSiteOr404(body.site), who, "update");
+    requireSiteOwner(await getViewableSiteOr404(who, body.site), who, "update");
     return json(await createToken({
       kind: "writer",
       owner_email: email,

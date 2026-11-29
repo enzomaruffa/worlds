@@ -330,7 +330,28 @@ async function cmdAssets(args: string[]): Promise<void> {
   fail(usage);
 }
 
-const [cmd, arg, flag] = process.argv.slice(2);
+function printAccess(site: string, out: Record<string, unknown>): void {
+  const shares = (out.shares as string[]) ?? [];
+  console.log(`${site}: ${out.visibility}`);
+  if (shares.length) console.log(`shared with: ${shares.join(", ")}`);
+}
+
+async function cmdVisibility(site?: string, mode?: string): Promise<void> {
+  if (!site) fail("usage: worlds visibility <site> [members|restricted|public]");
+  const path = `/api/v1/admin/sites/${encodeURIComponent(site)}`;
+  if (!mode) return printAccess(site, await api("GET", `${path}/access`));
+  printAccess(site, await api("PUT", `${path}/visibility`, { visibility: mode }));
+}
+
+async function cmdShare(site?: string, sub?: string, email?: string): Promise<void> {
+  if (!site || !email || (sub !== "add" && sub !== "rm")) fail("usage: worlds share <site> add|rm <email>");
+  const path = `/api/v1/admin/sites/${encodeURIComponent(site)}/shares`;
+  printAccess(site, sub === "add"
+    ? await api("POST", path, { email })
+    : await api("DELETE", `${path}/${encodeURIComponent(email)}`));
+}
+
+const [cmd, arg, flag, extra] = process.argv.slice(2);
 switch (cmd) {
   case "init": await cmdInit(arg); break;
   case "deploy": await cmdDeploy(arg); break;
@@ -340,6 +361,8 @@ switch (cmd) {
   case "login": await cmdLogin(arg === "--token" ? (flag ?? "") : undefined); break;
   case "token": await cmdToken(arg, flag); break;
   case "assets": await cmdAssets(process.argv.slice(3)); break;
+  case "visibility": await cmdVisibility(arg, flag); break;
+  case "share": await cmdShare(arg, flag, extra); break;
   default:
     console.log(`worlds — deploy a folder, get a website
 
@@ -358,6 +381,9 @@ switch (cmd) {
                          upload big files (resumable) served at /<prefix><name>; needs an owner token
   worlds assets ls <site>       a site's assets
   worlds assets rm <site> <path>   remove one
+  worlds visibility <site> [members|restricted|public]
+                         who may view a site you own (no mode prints it)
+  worlds share <site> add|rm <email>   let one more person view a restricted site
 
 server: ${API} (override with WORLDS_URL)`);
 }

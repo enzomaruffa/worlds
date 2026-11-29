@@ -33,6 +33,7 @@ export function gisMode(): boolean {
 export interface Session {
   email: string;
   snapshot?: boolean;
+  site?: string; // a snapshot session's one viewable site
   name: string;
   picture: string;
 }
@@ -125,14 +126,17 @@ export function sessionFrom(req: Request): Session | null {
 // Screenshot bot: postDeploy mints a short render token; the sign-in wall trades it
 // for a brief HOST-ONLY snapshot session so headless Chrome can capture the (authed)
 // site over localhost. Host-only (no Domain) so it works on localhost, not just the base domain.
-export function mintRenderToken(): string {
-  return seal("render", { render: true, exp: Date.now() + 120_000 });
+// Both name the site being captured: the page's own JS runs in that session, so it may
+// look at that site and nothing else.
+export function mintRenderToken(site: string): string {
+  return seal("render", { render: true, site, exp: Date.now() + 120_000 });
 }
-export function validRenderToken(t: string | null | undefined): boolean {
-  return !!unseal<{ render?: boolean; exp: number }>(t, "render")?.render;
+export function renderTokenSite(t: string | null | undefined): string | null {
+  const r = unseal<{ render?: boolean; site?: unknown; exp: number }>(t, "render");
+  return r?.render && typeof r.site === "string" && r.site ? r.site : null;
 }
-export function snapshotSetCookie(): string {
-  const session = seal("snapshot", { email: SNAPSHOT_EMAIL, name: "Snapshot", picture: "", exp: Date.now() + 120_000 });
+export function snapshotSetCookie(site: string): string {
+  const session = seal("snapshot", { email: SNAPSHOT_EMAIL, name: "Snapshot", picture: "", site, exp: Date.now() + 120_000 });
   return `${SNAPSHOT_COOKIE}=${session}; Path=/; HttpOnly; SameSite=Lax; Max-Age=120`;
 }
 

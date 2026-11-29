@@ -52,7 +52,7 @@ async function runSeed(): Promise<void> {
   await upsertSite("universe", SYSTEM, {
     description: "Fly through every world as a planet in a living 3D galaxy.",
     category: "tools",
-  });
+  }, "members");
   if (!row) await publishSiteDoc("universe", true);
   console.log(alreadyServing ? "seed: universe row restored" : "seed: deployed the universe");
 }
