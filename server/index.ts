@@ -19,6 +19,7 @@ import { resolveProfile, updateProfile, overlayCreators } from "./profile";
 import { handleMcp } from "./mcp";
 import { handleAuth, sessionFrom, validRenderToken, snapshotSetCookie } from "./auth";
 import { seedWorlds } from "./seed";
+import { isContributor } from "./ownership";
 import { websocket, type SocketData } from "./ws";
 import { timestampKeysetBefore } from "./dialect";
 import { bareHost, foreignOrigin, isLoopback } from "./origin";
@@ -285,7 +286,7 @@ async function api(req: Request, url: URL, site: string): Promise<Response> {
     if (p.length === 2 && method === "DELETE") {
       // Writes are open to anyone signed in (the schema is the guard); deleting is not.
       const s = await getSite(site);
-      const contributor = !!s && (s.creator === who.handle || s.contributors.includes(who.handle));
+      const contributor = !!s && isContributor(s, who);
       if (!contributor) throw new WorldsError("forbidden", "only a site contributor may delete documents");
       return json(await docs.deleteDoc(site, name));
     }

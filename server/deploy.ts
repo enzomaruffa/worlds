@@ -9,19 +9,19 @@ import { upsertSite, siteUrl, publishSiteDoc, getSite, parseManifestMeta, setScr
 import { allowDeploy } from "./ratelimit";
 import { postDeploy } from "./postdeploy";
 import { parseManifestPolicies } from "./policies";
+import { requireDeployer, requireSiteOwner } from "./ownership";
 
 export const SITE_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
 // Ownership: the first uploader owns a site; only the owner can overwrite it
-// (basic maintainer model). New sites are open to anyone.
+// (basic maintainer model). New sites are open to any allowed deployer.
 async function requireOwner(site: string, who: Identity): Promise<void> {
   // Ownership lives in postgres, so without it there is no way to tell the owner from
   // anyone else — refuse rather than let a db blip open every site up to overwrite.
   if (!dbReady()) throw new WorldsError("maintenance", "database unavailable — deploys are paused");
+  requireDeployer(who);
   const existing = await getSite(site);
-  if (existing && existing.creator !== who.handle) {
-    throw new WorldsError("forbidden", `"${site}" is owned by @${existing.creator} — only the owner can update it`);
-  }
+  if (existing) requireSiteOwner(existing, who, "update");
 }
 
 export interface DeployResult {

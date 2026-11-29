@@ -9,6 +9,7 @@ import { WorldsError } from "./errors";
 
 const COOKIE = "world_session";
 const SNAPSHOT_COOKIE = "world_snapshot";
+export const SNAPSHOT_EMAIL = "snapshot@worlds.local";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN = "https://oauth2.googleapis.com/token";
@@ -123,7 +124,7 @@ export function validRenderToken(t: string | null | undefined): boolean {
   return !!unseal<{ render?: boolean; exp: number }>(t, "render")?.render;
 }
 export function snapshotSetCookie(): string {
-  const session = seal("snapshot", { email: "snapshot@worlds.local", name: "Snapshot", picture: "", exp: Date.now() + 120_000 });
+  const session = seal("snapshot", { email: SNAPSHOT_EMAIL, name: "Snapshot", picture: "", exp: Date.now() + 120_000 });
   return `${SNAPSHOT_COOKIE}=${session}; Path=/; HttpOnly; SameSite=Lax; Max-Age=120`;
 }
 

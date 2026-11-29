@@ -50,6 +50,7 @@ export async function initDb(): Promise<void> {
   try {
     if (isSqlite) await migrateSqlite();
     else await migratePostgres();
+    await backfillOwnerEmails(config.ownerBackfill);
     ready = true;
     console.log("db: ready");
     if (isSqlite) startSqliteSnapshots(sql, SQLITE_FILE);
@@ -85,6 +86,8 @@ async function migratePostgres(): Promise<void> {
   await sql`ALTER TABLE sites ADD COLUMN IF NOT EXISTS tags jsonb NOT NULL DEFAULT '[]'`;
   // How the card picture is made: screenshot | ai | none | a path in the bundle.
   await sql`ALTER TABLE sites ADD COLUMN IF NOT EXISTS thumbnail text NOT NULL DEFAULT 'screenshot'`;
+  await sql`ALTER TABLE sites ADD COLUMN IF NOT EXISTS owner_email text`;
+  await sql`ALTER TABLE sites ADD COLUMN IF NOT EXISTS contributor_emails jsonb NOT NULL DEFAULT '[]'`;
   await sql`
     CREATE TABLE IF NOT EXISTS deploys (
       deploy_id  text PRIMARY KEY,
@@ -201,6 +204,8 @@ async function migrateSqlite(): Promise<void> {
   await addSqliteColumn("sites", "policies", "TEXT NOT NULL DEFAULT '{}'");
   await addSqliteColumn("sites", "tags", "TEXT NOT NULL DEFAULT '[]'");
   await addSqliteColumn("sites", "thumbnail", "TEXT NOT NULL DEFAULT 'screenshot'");
+  await addSqliteColumn("sites", "owner_email", "TEXT");
+  await addSqliteColumn("sites", "contributor_emails", "TEXT NOT NULL DEFAULT '[]'");
   await sql.unsafe(`
     CREATE TABLE IF NOT EXISTS deploys (
       deploy_id TEXT PRIMARY KEY,
@@ -282,6 +287,13 @@ async function migrateSqlite(): Promise<void> {
       at     TEXT NOT NULL DEFAULT (${NOW}),
       PRIMARY KEY (site, name, epoch, seq)
     )`);
+}
+
+// Sites without an owner email are locked until one is assigned here. Never replaces an owner.
+export async function backfillOwnerEmails(pairs: { handle: string; email: string }[]): Promise<void> {
+  for (const { handle, email } of pairs) {
+    await sql`UPDATE sites SET owner_email = ${email} WHERE owner_email IS NULL AND creator = ${handle}`;
+  }
 }
 
 // SQLite has no ADD COLUMN IF NOT EXISTS; a database created before the column existed
