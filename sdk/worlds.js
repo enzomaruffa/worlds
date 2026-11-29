@@ -18,10 +18,39 @@
     }
   }
 
+  // sdk/src/origin.ts
+  var candidate = (() => {
+    if (typeof location === "undefined")
+      return null;
+    return location.pathname.match(/^\/sites\/([^/]+)\//)?.[1] ?? null;
+  })();
+  var open = candidate ? null : false;
+  var answer = null;
+  async function probe(name) {
+    try {
+      const res = await fetch("/api/v1/site", { headers: { "x-worlds-csrf": "1", "x-worlds-site": name } });
+      const s = res.ok ? await res.json() : null;
+      open = !!s && typeof s.url === "string" && new URL(s.url, location.href).pathname === `/sites/${name}/`;
+      if (open)
+        answer = s;
+    } catch {
+      open = false;
+    }
+    return open;
+  }
+  var openOrigin = candidate ? probe(candidate) : Promise.resolve(false);
+  var originPending = () => open === null;
+  var isOpen = () => open === true;
+  var openSiteName = () => open === false ? null : candidate;
+  var openSiteAnswer = () => answer;
+
   // sdk/src/http.ts
   function currentSite() {
     if (typeof location === "undefined")
       return null;
+    const open2 = openSiteName();
+    if (open2)
+      return open2;
     const m = location.pathname.match(/^\/app\/([^/]+)/);
     if (m)
       return decodeURIComponent(m[1]);
@@ -34,7 +63,13 @@
     return m ? { "x-worlds-site": m[1] } : {};
   }
   var HEADERS = { "x-worlds-csrf": "1", ...siteHeaders() };
+  openOrigin.then((o) => {
+    if (o)
+      HEADERS["x-worlds-site"] = openSiteName();
+  });
   async function call(method, path, body, opts = {}) {
+    if (originPending())
+      await openOrigin;
     const init = { method, headers: { ...HEADERS, ...opts.headers ?? {} } };
     if (body instanceof FormData) {
       init.body = body;
@@ -48,7 +83,7 @@
     } catch (e) {
       throw new WorldsError("internal", `network error: ${e.message}`, 0);
     }
-    if (res.status === 401) {
+    if (res.status === 401 && !isOpen()) {
       location.assign(`/auth/login?rd=${encodeURIComponent(location.href)}`);
       throw new WorldsError("unauthorized", "session expired, redirecting", 401);
     }
@@ -57,15 +92,28 @@
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       const err = data && data.error || {};
-      throw new WorldsError(err.code || "internal", err.message || res.statusText, res.status, err.retry_after);
+      const code = err.code || (isOpen() && res.status === 404 ? "not_found" : "internal");
+      throw new WorldsError(code, err.message || res.statusText, res.status, err.retry_after);
     }
     return data;
   }
 
   // sdk/src/socket.ts
+  var FINAL_CLOSE = new Set([4401, 4403]);
+  var OPEN_ONLY_DB = "worlds.ws, actors, rooms and docs need sign-in; on the open origin only worlds.db subscriptions work";
+  var allowedOnOpen = (f) => f.op === "unsub" || f.op === "sub" && f.kind === "db";
+  function refuseOnOpen(sub) {
+    const error = { code: "forbidden", message: OPEN_ONLY_DB };
+    if (sub.onError)
+      sub.onError(error);
+    else
+      console.warn("[worlds] realtime error", error.code, error.message);
+  }
   var sock = {
     ws: null,
     backoff: 1000,
+    stopped: false,
+    waitingForOrigin: false,
     nextId: 1,
     subs: new Map,
     outbox: [],
@@ -76,24 +124,41 @@
       return () => this.connectionListeners.delete(fn);
     },
     open() {
-      if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1))
+      if (this.stopped || this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1))
         return;
+      if (originPending()) {
+        if (!this.waitingForOrigin) {
+          this.waitingForOrigin = true;
+          openOrigin.then(() => {
+            this.waitingForOrigin = false;
+            this.open();
+          });
+        }
+        return;
+      }
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       const m = location.pathname.match(/^\/app\/([^/]+)/);
-      const q = m ? `?site=${encodeURIComponent(m[1])}` : "";
+      const site = isOpen() ? openSiteName() : m ? m[1] : null;
+      const q = site ? `?site=${encodeURIComponent(site)}` : "";
       this.ws = new WebSocket(`${proto}//${location.host}/api/v1/socket${q}`, "worlds.v1");
       this.ws.onopen = () => {
         this.backoff = 1000;
         for (const fn of this.connectionListeners)
           fn("open");
         for (const [id, sub] of this.subs) {
+          if (isOpen() && !allowedOnOpen(sub.frame)) {
+            this.subs.delete(id);
+            refuseOnOpen(sub);
+            continue;
+          }
           const frame = { ...sub.frame, id };
           if (sub.cursor)
             frame.since = sub.cursor;
           this.ws.send(JSON.stringify(frame));
         }
         for (const f of this.outbox)
-          this.ws.send(JSON.stringify(f));
+          if (!isOpen() || allowedOnOpen(f))
+            this.ws.send(JSON.stringify(f));
         this.outbox = [];
       };
       this.ws.onmessage = (m2) => {
@@ -142,9 +207,14 @@
           }
         }
       };
-      this.ws.onclose = () => {
+      this.ws.onclose = (ev) => {
         for (const fn of this.connectionListeners)
           fn("closed");
+        if (FINAL_CLOSE.has(ev.code)) {
+          this.stopped = true;
+          this.outbox = [];
+          return;
+        }
         if (this.subs.size === 0 && this.outbox.length === 0)
           return;
         setTimeout(() => this.open(), this.backoff);
@@ -152,6 +222,8 @@
       };
     },
     send(frame) {
+      if (this.stopped || isOpen() && !allowedOnOpen(frame))
+        return;
       this.open();
       if (this.ws && this.ws.readyState === 1)
         this.ws.send(JSON.stringify(frame));
@@ -186,6 +258,13 @@
         const send = () => {
           if (settled)
             return;
+          if (this.stopped || isOpen()) {
+            finish(() => {
+              this.pending.delete(id);
+              reject(new WorldsError("forbidden", this.stopped ? "the server closed this page's socket" : OPEN_ONLY_DB, 403));
+            });
+            return;
+          }
           if (this.ws && this.ws.readyState === 1)
             this.ws.send(JSON.stringify({ ...frame, id }));
           else
@@ -195,7 +274,7 @@
             });
         };
         this.open();
-        if (this.ws && this.ws.readyState === 1)
+        if (this.stopped || isOpen() || this.ws && this.ws.readyState === 1)
           send();
         else {
           const off = this.onConnection(() => {
@@ -208,6 +287,10 @@
     sub(frame, handler, extras = {}) {
       const id = `s${this.nextId++}`;
       const entry = { frame, handler, cursor: null, ...extras };
+      if (isOpen() && !allowedOnOpen(frame)) {
+        queueMicrotask(() => refuseOnOpen(entry));
+        return { id, entry, off: () => {} };
+      }
       this.subs.set(id, entry);
       this.open();
       if (this.ws && this.ws.readyState === 1)
@@ -854,7 +937,7 @@
       currentDbId = null;
       lastMirror = "";
     }
-    function open(id, code, dbId, max) {
+    function open2(id, code, dbId, max) {
       detach();
       const r = room(name, {
         channel: `${name}:${id}`,
@@ -954,7 +1037,7 @@
         const created = await dir.create(data);
         docs.set(created.id, created);
         pushList();
-        return open(id, code, created.id, max);
+        return open2(id, code, created.id, max);
       },
       async join(id) {
         const doc = await findByInstanceId(id);
@@ -963,7 +1046,7 @@
         const info = toInfo(doc);
         if (info.full)
           throw new WorldsError("conflict", "room is full", 409);
-        return open(info.id, info.code, doc.id, info.max);
+        return open2(info.id, info.code, doc.id, info.max);
       },
       async joinByCode(code) {
         const want = String(code || "").toUpperCase().trim();
@@ -982,7 +1065,7 @@
         const info = toInfo(doc);
         if (info.full)
           throw new WorldsError("conflict", "room is full", 409);
-        return open(info.id, info.code, doc.id, info.max);
+        return open2(info.id, info.code, doc.id, info.max);
       },
       async leave() {
         const r = current;
@@ -1522,7 +1605,7 @@
   var worlds = {
     WorldsError,
     site: { name: null, url: null },
-    me: () => call("GET", "/api/v1/me"),
+    me: async () => await openOrigin ? null : call("GET", "/api/v1/me"),
     db: {
       collection,
       collections: () => collections(),
@@ -1549,16 +1632,31 @@
     countdown,
     toast
   };
-  worlds.ready = call("GET", "/api/v1/site").then((s) => {
+  worlds.ready = openOrigin.then((open2) => open2 ? openSiteAnswer() : call("GET", "/api/v1/site")).then((s) => {
     worlds.site = s;
     return s;
   }).catch(() => worlds.site);
-  worlds.ready.then((s) => mountLeave(s));
-  try {
-    const site = currentSite();
-    if (navigator.sendBeacon && site && site !== "worlds") {
-      navigator.sendBeacon("/api/v1/beacon/visit", new Blob([JSON.stringify({ site })], { type: "application/json" }));
-    }
-  } catch {}
+  worlds.signIn = () => {
+    location.assign(`/auth/login?rd=${encodeURIComponent(location.href)}`);
+  };
+  worlds.signOut = async () => {
+    await fetch("/auth/logout", { method: "POST", headers: HEADERS }).catch(() => {});
+  };
+  worlds.ready.then((s) => {
+    if (!isOpen())
+      mountLeave(s);
+  });
+  function beacon() {
+    try {
+      const site = currentSite();
+      if (navigator.sendBeacon && site && site !== "worlds") {
+        navigator.sendBeacon("/api/v1/beacon/visit", new Blob([JSON.stringify({ site })], { type: "application/json" }));
+      }
+    } catch {}
+  }
+  openOrigin.then((open2) => {
+    if (!open2)
+      beacon();
+  });
   globalThis.worlds = worlds;
 })();

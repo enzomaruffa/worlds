@@ -124,3 +124,9 @@ export function timestampKeysetBefore(col: string, idCol: string, tsParam: strin
   const c = isSqlite ? col : `date_trunc('milliseconds', ${col})`;
   return `(${c} < ${ts} OR (${c} = ${ts} AND ${idCol} < ${idParam}))`;
 }
+
+// The highest event seq handed out so far, committed or not. Postgres allocates a seq
+// before its insert commits, so `max(seq)` could miss one still in flight.
+export const LAST_EVENT_SEQ = isSqlite
+  ? `COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0)`
+  : `COALESCE(pg_sequence_last_value(pg_get_serial_sequence('events', 'seq')::regclass), 0)`;

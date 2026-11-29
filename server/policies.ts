@@ -237,6 +237,33 @@ export async function ruleFor(site: string, collection: string): Promise<Collect
   return collectionRule(await sitePolicies(site), collection);
 }
 
+// Higher is wider. A collection without a rule reads and writes as "signed-in".
+const READ_RANK: Record<string, number> = { owner: 0, "signed-in": 1, public: 2 };
+const WRITE_RANK: Record<string, number> = { owner: 0, "signed-in": 1, token: 2, anonymous: 3 };
+
+export interface Widening {
+  collection: string; // a collection name, or a rule's glob standing for the names nobody has used yet
+  read?: "public";
+  write?: "token" | "anonymous";
+}
+
+// Where `next` opens a collection past the signed-in members: `read: "public"`, or
+// `write: "token"`/`"anonymous"`, wider than the rule `prev` gave it.
+export function widenings(prev: SitePolicies, next: SitePolicies, names: Iterable<string>): Widening[] {
+  const candidates = new Set([...names, ...Object.keys(prev.collections), ...Object.keys(next.collections)]);
+  const out: Widening[] = [];
+  for (const c of [...candidates].sort()) {
+    const was = collectionRule(prev, c);
+    const now = collectionRule(next, c);
+    const w: Widening = { collection: c };
+    if (now?.read === "public" && READ_RANK[was?.read ?? "signed-in"]! < READ_RANK.public!) w.read = "public";
+    const nowWrite = now?.write ?? "signed-in";
+    if ((nowWrite === "token" || nowWrite === "anonymous") && WRITE_RANK[was?.write ?? "signed-in"]! < WRITE_RANK[nowWrite]!) w.write = nowWrite;
+    if (w.read || w.write) out.push(w);
+  }
+  return out;
+}
+
 // Everything the server enforces from a manifest: `docs`, `collections` and `uploads`.
 // The rest of the manifest (description, category, spa_fallback) is the deploy's
 // business. A rule the manifest gets wrong fails the deploy instead of being dropped.

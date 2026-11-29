@@ -1,14 +1,7 @@
-import { config, RESERVED_SITES, SITE_NAME } from "../config";
-import { sql, dbReady } from "../db";
+import { config } from "../config";
 import { serveSiteFiles } from "../sitefiles";
 import { serveSdk } from "../sdkfile";
-
-// Read on every request, so a site that stops being public stops being served at once.
-async function openSite(name: string): Promise<{ spaFallback: boolean } | null> {
-  if (!SITE_NAME.test(name) || RESERVED_SITES.has(name) || !config.openSites.includes(name) || !dbReady()) return null;
-  const [row] = await sql`SELECT visibility, spa_fallback FROM sites WHERE name = ${name}`;
-  return row?.visibility === "public" ? { spaFallback: !!row.spa_fallback } : null;
-}
+import { openSite } from "./site";
 
 // Checked on the decoded path, since that is what the file lookup reads.
 function servablePath(raw: string): boolean {

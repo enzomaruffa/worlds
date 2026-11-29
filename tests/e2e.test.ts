@@ -524,7 +524,12 @@ describe("collection rules", () => {
   const code = async (res: Response) => (await res.json()).error?.code;
 
   beforeAll(async () => {
-    expect((await deploy(SR, { "index.html": "<h1>rules</h1>", ".world.json": JSON.stringify(manifest) })).status).toBe(200);
+    // `keyed` opens writes to API tokens, which only an owner token may allow.
+    const form = new FormData();
+    form.set("site", SR);
+    form.set("allow_widen", "1");
+    form.set("bundle", await bundle({ "index.html": "<h1>rules</h1>", ".world.json": JSON.stringify(manifest) }), "bundle.tgz");
+    expect((await req("POST", "/api/v1/deploy", { form, site: "home", headers: { authorization: `Bearer ${devOwnerToken}` } })).status).toBe(200);
     expect((await deploy(SU, { "index.html": "<h1>up</h1>", ".world.json": JSON.stringify({ uploads: { write: "owner" } }) })).status).toBe(200);
     await toMembers(SR);
     await toMembers(SU);

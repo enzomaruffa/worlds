@@ -407,6 +407,367 @@ describe("no open host configured", () => {
   });
 });
 
+// Public collections on the open origin: reads, live updates and replay, for a public
+// site's own `read: "public"` collections and nothing else.
+describe("open origin reads", () => {
+  const PORT = 13600 + Math.floor(Math.random() * 400);
+  const BASE = `http://127.0.0.1:${PORT}`;
+  const RPUB = `rpub-${RUN}`;
+  const RSEC = `rsec-${RUN}`;
+  const AUTHOR = `au${RUN}@x.test`;
+  const CHOSEN = `ah${RUN}`;
+  let proc: ReturnType<typeof Bun.spawn>;
+  let dir: string;
+  let token: string;
+  let notFound: Answer;
+  let pubDoc: { id: string };
+  let beforeWiden = "";
+
+  const exp = () => Date.now() + 3_600_000;
+  const cookieOf = (email: string) => `__Host-world_session=${sealAs(SECRET_KEY, "session", { email, name: "N", picture: "", exp: exp() })}`;
+  const at = (host: string, method: string, path: string, headers: Record<string, string> = {}, body?: BodyInit) =>
+    fetch(`${BASE}${path}`, { method, redirect: "manual", headers: { host, ...headers }, body });
+  const priv = (method: string, path: string, headers: Record<string, string> = {}, body?: BodyInit) =>
+    at(PRIVATE, method, path, { cookie: cookieOf(OWNER), "x-worlds-csrf": "1", ...headers }, body);
+  const open = (path: string, site = RPUB, headers: Record<string, string> = {}, method = "GET") =>
+    at(OPEN, method, path, { "x-worlds-site": site, ...headers });
+  const admin = (site: string, visibility: string) =>
+    at(PRIVATE, "PUT", `/api/v1/admin/sites/${site}/visibility`, { authorization: `Bearer ${token}`, "content-type": "application/json" }, JSON.stringify({ visibility }));
+  const write = async (site: string, collection: string, data: object, cookie = cookieOf(OWNER)) => {
+    const res = await priv("POST", `/api/v1/db/${collection}`, { "x-worlds-site": site, "content-type": "application/json", cookie }, JSON.stringify(data));
+    expect(res.status).toBe(200);
+    return (await res.json()) as { id: string; created_by: string };
+  };
+  // `as`: "token" deploys with the owner token, "cookie" with the owner's browser session.
+  const deploy = async (site: string, collections: Record<string, object>, as: "token" | "cookie", allowWiden = false) => {
+    const form = new FormData();
+    form.set("site", site);
+    if (allowWiden) form.set("allow_widen", "1");
+    form.set("bundle", await bundle({ "index.html": `<h1>${site}</h1>`, ".world.json": JSON.stringify({ collections }) }), "bundle.tgz");
+    const auth: Record<string, string> = as === "token" ? { authorization: `Bearer ${token}`, cookie: "" } : {};
+    return priv("POST", "/api/v1/deploy", auth, form);
+  };
+
+  interface Client { ws: WebSocket; frames: Record<string, any>[]; closed: Promise<number>; send(f: object): void }
+  const connect = (query: string): Promise<Client> => new Promise((done, fail) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/api/v1/socket${query}`, { headers: { host: OPEN } } as never);
+    const frames: Record<string, any>[] = [];
+    let closedWith: (code: number) => void = () => {};
+    const closed = new Promise<number>((r) => (closedWith = r));
+    ws.onmessage = (m) => frames.push(JSON.parse(String(m.data)));
+    ws.onclose = (e) => { closedWith(e.code); fail(new Error(`socket refused (${e.code})`)); };
+    ws.onopen = () => done({ ws, frames, closed, send: (f) => ws.send(JSON.stringify(f)) });
+  });
+  const frame = async (c: Client, pred: (f: Record<string, any>) => boolean, ms = 3000) => {
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await Bun.sleep(20)) {
+      const f = c.frames.find(pred);
+      if (f) return f;
+    }
+    throw new Error(`no matching frame in ${JSON.stringify(c.frames)}`);
+  };
+  const refused = (query: string) => connect(query).then((c) => { c.ws.close(); return false; }, () => true);
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "worlds-open-reads-"));
+    const env = {
+      ...process.env, WORLDS_PORT: String(PORT), WORLDS_DATA_DIR: dir, WORLDS_DEV: "0", WORLDS_AUTH: "google", WORLDS_ROUTING: "path",
+      WORLDS_SESSION_SECRET: SECRET_KEY, GOOGLE_CLIENT_ID: "test-client.apps.googleusercontent.com", GOOGLE_CLIENT_SECRET: "test-secret",
+      WORLDS_BASE_DOMAIN: PRIVATE, WORLDS_PUBLIC_ORIGIN: `https://${PRIVATE}`, WORLDS_DISABLE_WORKERS: "1", WORLDS_SEED: "0",
+      WORLDS_DEPLOYERS: "", WORLDS_OWNER_BACKFILL: "", WORLDS_OPEN_HOST: OPEN, WORLDS_OPEN_ORIGIN: `http://${OPEN}`, WORLDS_OPEN_SITES: `${RPUB},${RSEC}`,
+    } as Record<string, string>;
+    proc = Bun.spawn(["bun", "server/index.ts"], { cwd: ROOT, env, stdout: "ignore", stderr: "ignore" });
+    await waitUp(BASE);
+    token = mintOwner(env, OWNER);
+    notFound = await answer(await at(OPEN, "GET", "/definitely-not-here"));
+
+    expect((await deploy(RSEC, {}, "cookie")).status).toBe(200);
+    expect((await admin(RSEC, "members")).status).toBe(200);
+    await write(RSEC, "notes", { text: "launch codes" });
+
+    const first = await deploy(RPUB, { pubcol: { read: "public" }, authored: { read: "public", expose_author: true } }, "token", true);
+    expect(first.status).toBe(200);
+    expect((await admin(RPUB, "public")).status).toBe(200);
+    await write(RPUB, "sincol", { early: "written while private" });
+    pubDoc = await write(RPUB, "pubcol", { n: 1 });
+    await write(RPUB, "privcol", { secret: "private" });
+    const me = await priv("PUT", "/api/v1/me", { cookie: cookieOf(AUTHOR), "content-type": "application/json" }, JSON.stringify({ handle: CHOSEN }));
+    expect(me.status).toBe(200);
+    await write(RPUB, "authored", { text: "signed" }, cookieOf(AUTHOR));
+  });
+
+  afterAll(async () => {
+    proc?.kill();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  test("a public collection lists and gets, without its author", async () => {
+    const site = await open("/api/v1/site");
+    expect(await site.json()).toEqual({ name: RPUB, url: `http://${OPEN}/sites/${RPUB}/`, status: "live" });
+    const me = await open("/api/v1/me");
+    expect(me.status).toBe(200);
+    expect(await me.json()).toBeNull();
+
+    const list = await (await open("/api/v1/db/pubcol")).json();
+    expect(list.items).toHaveLength(1);
+    expect(list.items[0].data).toEqual({ n: 1 });
+    expect(list.items[0].created_by).toBeUndefined();
+    const doc = await (await open(`/api/v1/db/pubcol/${pubDoc.id}`)).json();
+    expect(doc.id).toBe(pubDoc.id);
+    expect(doc.created_by).toBeUndefined();
+    expect((await (await priv("GET", `/api/v1/db/pubcol/${pubDoc.id}`, { "x-worlds-site": RPUB })).json()).created_by).toBe("o");
+
+    const collections = await (await open("/api/v1/db")).json();
+    expect(collections.items.map((c: { name: string }) => c.name)).toEqual(["authored", "pubcol"]);
+  });
+
+  test("expose_author shows the author's chosen handle and nothing of their email", async () => {
+    const res = await open("/api/v1/db/authored");
+    const text = await res.text();
+    expect(JSON.parse(text).items[0].created_by).toBe(CHOSEN);
+    expect(text).not.toContain("x.test");
+    expect(text).not.toContain(`au${RUN}"`);
+  });
+
+  test("everything else on the open API is the constant 404", async () => {
+    const probes: [string, Response][] = [
+      ["privcol list", await open("/api/v1/db/privcol")],
+      ["sincol list", await open("/api/v1/db/sincol")],
+      ["privcol get", await open(`/api/v1/db/privcol/${pubDoc.id}`)],
+      ["secret site", await open("/api/v1/site", RSEC)],
+      ["secret db", await open("/api/v1/db", RSEC)],
+      ["secret notes", await open("/api/v1/db/notes", RSEC)],
+      ["?site=secret", await open(`/api/v1/db/notes?site=${RSEC}`)],
+      ["?site=self", await open(`/api/v1/db/pubcol?site=${RPUB}`)],
+      ["no site", await at(OPEN, "GET", "/api/v1/db/pubcol")],
+      ["home", await open("/api/v1/db/sites", "home")],
+      ["POST", await open("/api/v1/db/pubcol", RPUB, { "content-type": "application/json" }, "POST")],
+      ["DELETE", await open(`/api/v1/db/pubcol/${pubDoc.id}`, RPUB, {}, "DELETE")],
+      ["HEAD", await open("/api/v1/db/pubcol", RPUB, {}, "HEAD")],
+      ["uploads", await open("/api/v1/uploads")],
+      ["docs", await open("/api/v1/docs")],
+      ["sites", await open("/api/v1/sites")],
+      ["cookie", await open("/api/v1/db/privcol", RPUB, { cookie: cookieOf(OWNER) })],
+      ["bearer", await open("/api/v1/db/privcol", RPUB, { authorization: `Bearer ${token}` })],
+    ];
+    for (const [probe, res] of probes) {
+      const got = await answer(res);
+      if (probe === "HEAD") expect({ probe, status: got.status }).toEqual({ probe, status: 404 });
+      else expect({ probe, ...got }).toEqual({ probe, ...notFound });
+    }
+    const bad = await open(`/api/v1/db/pubcol?filter=${encodeURIComponent("{nope")}`);
+    expect(bad.status).toBe(400);
+    expect((await bad.json()).error.code).toBe("invalid_request");
+  });
+
+  test("a socket streams a public collection and refuses every other frame", async () => {
+    const a = await connect(`?site=${RPUB}`);
+    const b = await connect(`?site=${RPUB}`);
+    a.send({ op: "sub", id: "pub", kind: "db", collection: "pubcol" });
+    await frame(a, (f) => f.op === "ack" && f.id === "pub");
+    const created = await write(RPUB, "pubcol", { n: 2 });
+    const ev = await frame(a, (f) => f.op === "event" && f.id === "pub");
+    expect(ev.type).toBe("create");
+    expect(ev.doc.id).toBe(created.id);
+    expect(ev.doc.data).toEqual({ n: 2 });
+    expect(ev.doc.created_by).toBeUndefined();
+    beforeWiden = ev.cursor;
+
+    const refusedFrames: [string, object][] = [
+      ["privcol", { op: "sub", id: "x1", kind: "db", collection: "privcol" }],
+      ["secret", { op: "sub", id: "x2", kind: "db", collection: "notes", site: RSEC }],
+      ["home", { op: "sub", id: "x3", kind: "db", collection: "sites", site: "home" }],
+      ["channel", { op: "sub", id: "x4", kind: "channel", channel: "lobby" }],
+      ["doc", { op: "sub", id: "x5", kind: "doc", doc: "plan" }],
+      ["platform", { op: "sub", id: "x6", kind: "platform" }],
+      ["actors", { op: "sub", id: "x7", kind: "actors", channel: "a" }],
+      ["pub", { op: "pub", id: "x8", channel: "lobby", payload: 1 }],
+      ["ping", { op: "ping", id: "x9" }],
+      ["doc_update", { op: "doc_update", id: "x10", epoch: 1, update: "" }],
+    ];
+    for (const [, f] of refusedFrames) b.send(f);
+    for (const [label, f] of refusedFrames) {
+      const got = await frame(b, (r) => r.id === (f as { id: string }).id);
+      expect({ label, ...got } as Record<string, unknown>).toEqual({ label, op: "error", id: (f as { id: string }).id, error: { code: "not_found", message: "not found" } });
+    }
+    b.ws.send("not json");
+    await frame(b, (f) => f.op === "error" && f.id === undefined);
+
+    await write(RPUB, "privcol", { secret: "still private" });
+    await write(RSEC, "notes", { text: "more codes" });
+    expect((await deploy(`rother-${RUN}`, {}, "cookie")).status).toBe(200);
+    await Bun.sleep(500);
+    expect(a.frames.filter((f) => f.op === "event").map((f) => f.id)).toEqual(["pub"]);
+    expect(b.frames.filter((f) => f.op !== "error")).toEqual([]);
+    a.ws.close();
+    b.ws.close();
+  });
+
+  test("a socket opens only for a servable site", async () => {
+    expect(await refused(`?site=${RSEC}`)).toBe(true);
+    expect(await refused("")).toBe(true);
+    expect(await refused(`?site=nope-${RUN}`)).toBe(true);
+    expect(await refused(`?site=home`)).toBe(true);
+  });
+
+  test("the SDK on the open origin reads, subscribes, and refuses what needs sign-in", async () => {
+    const js = await Bun.file(join(ROOT, "sdk/worlds.js")).text();
+    const warnings: unknown[][] = [];
+    const assigned: string[] = [];
+    const beacons: unknown[] = [];
+    class OpenSocket extends WebSocket {
+      constructor(url: string) {
+        super(url.replace(`//${OPEN}`, `//127.0.0.1:${PORT}`), { headers: { host: OPEN } } as never);
+      }
+    }
+    const sandbox: Record<string, unknown> = {
+      WebSocket: OpenSocket,
+      location: { protocol: "http:", host: OPEN, hostname: OPEN, pathname: `/sites/${RPUB}/`, href: `http://${OPEN}/sites/${RPUB}/`, assign: (u: string) => assigned.push(u) },
+      performance, setTimeout, clearTimeout, setInterval, clearInterval,
+      fetch: (url: string, init: RequestInit = {}) =>
+        fetch(`${BASE}${url}`, { ...init, headers: { ...((init.headers ?? {}) as Record<string, string>), host: OPEN } }),
+      document: undefined, addEventListener: () => {}, navigator: { sendBeacon: (...a: unknown[]) => beacons.push(a) },
+      console: { ...console, warn: (...a: unknown[]) => warnings.push(a) },
+    };
+    sandbox.globalThis = {};
+    const w = new Function(...Object.keys(sandbox), `${js}\nreturn globalThis.worlds;`)(...Object.values(sandbox)) as any;
+
+    expect((await w.ready).name).toBe(RPUB);
+    expect(w.site.url).toBe(`http://${OPEN}/sites/${RPUB}/`);
+    expect(await w.me()).toBeNull();
+    const page = await w.db.collection("pubcol").list({ sort: "n" });
+    expect(page.items.map((d: { data: { n: number } }) => d.data.n)).toEqual([1, 2]);
+    expect(await w.db.collection("privcol").list().catch((e: { code: string }) => e.code)).toBe("not_found");
+
+    const seen: any[] = [];
+    const stop = w.db.collection("pubcol").subscribe((ev: unknown) => seen.push(ev));
+    w.ws.channel("lobby").subscribe(() => {});
+    expect(await w.ws.ping().catch((e: { code: string }) => e.code)).toBe("forbidden");
+    await Bun.sleep(300);
+    const created = await write(RPUB, "pubcol", { n: 3 });
+    for (const t0 = Date.now(); !seen.length && Date.now() - t0 < 3000;) await Bun.sleep(20);
+    expect(seen[0].type).toBe("create");
+    expect(seen[0].doc.id).toBe(created.id);
+    expect(seen[0].doc.created_by).toBeUndefined();
+    expect(warnings.some((a) => a.includes("forbidden"))).toBe(true);
+
+    w.signIn();
+    expect(assigned).toEqual([`/auth/login?rd=${encodeURIComponent(`http://${OPEN}/sites/${RPUB}/`)}`]);
+    expect(beacons).toEqual([]);
+    stop();
+  });
+
+  test("replay refuses cursors from before a collection became public", async () => {
+    const plain = await deploy(RPUB, { pubcol: { read: "public" }, authored: { read: "public", expose_author: true }, sincol: { read: "public" } }, "token", true);
+    expect(plain.status).toBe(200);
+
+    const c = await connect(`?site=${RPUB}`);
+    c.send({ op: "sub", id: "old", kind: "db", collection: "sincol", since: beforeWiden });
+    expect(await frame(c, (f) => f.id === "old")).toEqual({ op: "error", id: "old", error: { code: "replay_expired", message: "cursor too old, re-list" } });
+
+    c.send({ op: "sub", id: "live", kind: "db", collection: "sincol" });
+    await frame(c, (f) => f.op === "ack" && f.id === "live");
+    await write(RPUB, "sincol", { n: "after" });
+    const after = await frame(c, (f) => f.op === "event" && f.id === "live");
+    const later = await write(RPUB, "sincol", { n: "later" });
+
+    const d = await connect(`?site=${RPUB}`);
+    d.send({ op: "sub", id: "resume", kind: "db", collection: "sincol", since: after.cursor });
+    await frame(d, (f) => f.op === "ack" && f.id === "resume");
+    const replayed = d.frames.filter((f) => f.op === "event");
+    expect(replayed.map((f) => f.doc.id)).toEqual([later.id]);
+    expect(JSON.stringify(c.frames) + JSON.stringify(d.frames)).not.toContain("written while private");
+    c.ws.close();
+    d.ws.close();
+  });
+
+  test("a deploy that widens a collection needs an owner token and allow_widen", async () => {
+    const rules = { pubcol: { read: "public" }, authored: { read: "public", expose_author: true }, sincol: { read: "public" } };
+    for (const [as, allow] of [["token", false], ["cookie", true], ["cookie", false]] as const) {
+      const res = await deploy(RPUB, { ...rules, widecol: { read: "public" } }, as, allow);
+      expect({ as, allow, status: res.status }).toEqual({ as, allow, status: 403 });
+      const message = (await res.json()).error.message;
+      expect(message).toContain('"widecol" (read: public)');
+      expect(message).toContain("allow_widen=1");
+    }
+    const anon = await deploy(RPUB, { ...rules, guestbook: { write: "anonymous" } }, "cookie", true);
+    expect(anon.status).toBe(403);
+    expect((await anon.json()).error.message).toContain('"guestbook" (write: anonymous)');
+
+    await write(RPUB, "widecol", { hidden: true });
+    expect(await answer(await open("/api/v1/db/widecol"))).toEqual(notFound);
+    expect((await (await open("/api/v1/db")).json()).items.map((c: { name: string }) => c.name)).toEqual(["authored", "pubcol", "sincol"]);
+  });
+
+  test("a deploy that narrows a collection ends its subscriptions", async () => {
+    const c = await connect(`?site=${RPUB}`);
+    c.send({ op: "sub", id: "pub", kind: "db", collection: "pubcol" });
+    c.send({ op: "sub", id: "sin", kind: "db", collection: "sincol" });
+    await frame(c, (f) => f.op === "ack" && f.id === "sin");
+    expect((await deploy(RPUB, { sincol: { read: "public" } }, "cookie")).status).toBe(200);
+    expect(await frame(c, (f) => f.op === "error" && f.id === "pub")).toEqual({ op: "error", id: "pub", error: { code: "not_found", message: "not found" } });
+    expect(await answer(await open("/api/v1/db/pubcol"))).toEqual(notFound);
+    await write(RPUB, "pubcol", { n: 4 });
+    await write(RPUB, "sincol", { n: "still streams" });
+    await frame(c, (f) => f.op === "event" && f.id === "sin");
+    await Bun.sleep(200);
+    expect(c.frames.filter((f) => f.op === "event" && f.id === "pub")).toEqual([]);
+    c.ws.close();
+  });
+
+  test("a site that stops being public closes its open sockets with 4403", async () => {
+    const c = await connect(`?site=${RPUB}`);
+    c.send({ op: "sub", id: "sin", kind: "db", collection: "sincol" });
+    await frame(c, (f) => f.op === "ack" && f.id === "sin");
+    expect((await admin(RPUB, "members")).status).toBe(200);
+    expect(await c.closed).toBe(4403);
+    expect(c.frames.at(-1)).toEqual({ op: "error", error: { code: "not_found", message: "not found" } });
+    expect(await refused(`?site=${RPUB}`)).toBe(true);
+    expect(await answer(await open("/api/v1/db/sincol"))).toEqual(notFound);
+  });
+});
+
+// The SDK's open-origin detection leaves every platform-origin page as it was.
+describe("sdk origin detection", () => {
+  const load = (host: string, pathname: string, answer: object) => {
+    const js = require("node:fs").readFileSync(join(ROOT, "sdk/worlds.js"), "utf8") as string;
+    const calls: { url: string; headers: Record<string, string> }[] = [];
+    const beacons: string[] = [];
+    const sandbox: Record<string, unknown> = {
+      WebSocket: undefined,
+      location: { protocol: "https:", host, hostname: host, pathname, href: `https://${host}${pathname}`, assign: () => {} },
+      performance, setTimeout, clearTimeout, setInterval, clearInterval,
+      fetch: async (url: string, init: RequestInit = {}) => {
+        calls.push({ url, headers: { ...((init.headers ?? {}) as Record<string, string>) } });
+        return Response.json(url === "/api/v1/site" ? answer : { email: "a@x.test", handle: "a", name: "A", avatar_url: "" });
+      },
+      document: undefined, addEventListener: () => {}, console,
+      navigator: { sendBeacon: (_u: string, b: Blob) => { void b.text().then((t) => beacons.push(JSON.parse(t).site)); return true; } },
+    };
+    sandbox.globalThis = {};
+    const w = new Function(...Object.keys(sandbox), `${js}\nreturn globalThis.worlds;`)(...Object.values(sandbox)) as any;
+    return { w, calls, beacons };
+  };
+
+  test("a path-mode page asks for its site once, with its own header", async () => {
+    const { w, calls, beacons } = load(PRIVATE, "/app/foo/", { name: "foo", url: `https://${PRIVATE}/app/foo/`, status: "live" });
+    expect((await w.ready).name).toBe("foo");
+    expect((await w.me()).handle).toBe("a");
+    await Bun.sleep(10);
+    expect(calls.map((c) => [c.url, c.headers["x-worlds-site"]])).toEqual([["/api/v1/site", "foo"], ["/api/v1/me", "foo"]]);
+    expect(beacons).toEqual(["foo"]);
+  });
+
+  test("a subdomain page under sites/ stays on the platform origin", async () => {
+    const host = `bar.${PRIVATE}`;
+    const { w, calls, beacons } = load(host, "/sites/foo/", { name: "bar", url: `https://${host}`, status: "live" });
+    expect((await w.ready).name).toBe("bar");
+    expect((await w.me()).handle).toBe("a");
+    await Bun.sleep(10);
+    expect(calls.at(-1)).toEqual({ url: "/api/v1/me", headers: { "x-worlds-csrf": "1" } });
+    expect(beacons).toEqual(["bar"]);
+  });
+});
+
 describe("open origin import graph", () => {
   const transpiler = new Bun.Transpiler({ loader: "ts" });
   const reach = async (entry: string): Promise<Set<string>> => {
@@ -430,7 +791,7 @@ describe("open origin import graph", () => {
 
   test("the open handler reaches no module that reads an identity", async () => {
     const files = await reach("server/open/index.ts");
-    expect(files.has("open/static.ts")).toBe(true);
+    for (const f of ["open/static.ts", "open/api.ts", "open/ws.ts", "dbquery.ts"]) expect(files.has(f)).toBe(true);
     expect(FORBIDDEN.filter((f) => files.has(f))).toEqual([]);
   });
 

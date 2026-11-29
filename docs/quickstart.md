@@ -81,9 +81,11 @@ but only the owner can deploy, delete, or change visibility and shares.
 When the operator sets `WORLDS_OPEN_HOST` (e.g. `static.example.com`), a `public` site's
 files are served there at `https://static.example.com/sites/<site>/…`, with no sign-in. Only the
 deployed files and assets are served, plus `/worlds.js`; files and folders whose name starts with
-`.` (such as `.world.json`) are not. There is no API, data, uploads or socket on that host yet,
-and every other path gets the same 404. Setting the site back to `members` or `restricted`
-takes it off the open origin on the next request.
+`.` (such as `.world.json`) are not. A page there can also read, and subscribe to, the
+site's own collections whose rule says `read: "public"` (see `sdk.md`, "Public pages"). Nothing
+else is reachable on that host: no other collection or site, no writes, uploads, AI, channels or
+documents, and every other path gets the same 404. Setting the site back to `members` or
+`restricted` takes it off the open origin on the next request and closes its open sockets.
 
 ### Document schemas (`.world.json` → `docs`)
 
@@ -159,8 +161,17 @@ the deploy.
   are refused. `plainText: true` refuses `<` and `>` in any string of that field.
 - `max_bytes` (at most 65536) caps one document's JSON size, `max_docs` the collection's
   document count.
-- `per_ip_per_hour`, `expose_author` and `turnstile` are accepted and stored for the public
-  origin; the private origin does not use them.
+- `read: "public"` also serves the collection on the open origin, when the site is `public`.
+  Documents there carry no `created_by`, unless the rule sets `expose_author: true`, which
+  shows the author's handle (never their email).
+- `per_ip_per_hour` and `turnstile` are accepted and stored for the public origin; the private
+  origin does not use them.
+
+A deploy whose rules widen a collection (`read: "public"`, or `write: "token"` or
+`"anonymous"`, where its rule was narrower or absent before) is refused with 403 unless it
+comes with an owner token and the form field `allow_widen=1`: `worlds deploy --allow-widen`
+after `worlds login --token …`. Narrowing a rule needs neither. A site page shares its
+viewer's cookie, so this keeps a page from publishing its own data.
 - `uploads.write`: `signed-in` (default) lets anyone signed in add a new file; `owner` limits
   it to the owner and contributors. Replacing an existing name or deleting a file always
   needs the owner or a contributor.
