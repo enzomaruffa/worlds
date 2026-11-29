@@ -73,6 +73,9 @@ The same calls are `GET /api/v1/admin/sites/<site>/access`, `PUT …/visibility`
 `{"visibility":"members"}`, `POST …/shares` `{"email":"…"}` and `DELETE …/shares/<email>`.
 Taking someone's access away closes their open sockets on the site.
 
+A share makes that person a collaborator on the site's data (db, docs, uploads and realtime),
+but only the owner can deploy, delete, or change visibility and shares.
+
 #### The open origin
 
 When the operator sets `WORLDS_OPEN_HOST` (e.g. `static.example.com`), a `public` site's

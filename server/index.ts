@@ -486,7 +486,7 @@ const server = Bun.serve<SocketData, never>({
       if (url.pathname.startsWith("/u/")) {
         const [, , uSite, ...rest] = url.pathname.split("/");
         if (uSite && rest.length) {
-          if (!(await canView(viewerOf(req), uSite))) throw new WorldsError("not_found", "no such upload");
+          if (!SITE_NAME.test(uSite) || !(await canView(viewerOf(req), uSite))) throw new WorldsError("not_found", "no such upload");
           return await uploads.serveUpload(req, uSite, rest.join("/"));
         }
       }

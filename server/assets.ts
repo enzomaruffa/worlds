@@ -9,7 +9,7 @@ import { sql, requireDb } from "./db";
 import { NOW } from "./dialect";
 import { requireOwnerToken, type Identity } from "./identity";
 import { ownerEmail, requireDeployer, requireSiteOwner } from "./ownership";
-import { getSiteOr404, siteUrl } from "./sites";
+import { getViewableSiteOr404, siteUrl } from "./sites";
 
 // Large files a site serves beside its bundle. They are uploaded in resumable chunks
 // (Cloudflare caps a request body near 100 MB) and outlive every redeploy.
@@ -47,7 +47,7 @@ function assetUrl(site: string, path: string): string {
 async function siteOwner(req: Request, site: string): Promise<Identity> {
   const who = requireOwnerToken(req);
   requireDeployer(who);
-  requireSiteOwner(await getSiteOr404(site), who, "update");
+  requireSiteOwner(await getViewableSiteOr404(who, site), who, "update");
   return who;
 }
 
@@ -228,7 +228,7 @@ async function sha256Of(file: string): Promise<string> {
 async function completeUpload(req: Request, id: string): Promise<Response> {
   requireDb();
   const { session, who } = await sessionFor(req, id);
-  requireSiteOwner(await getSiteOr404(session.site), who, "update");
+  requireSiteOwner(await getViewableSiteOr404(who, session.site), who, "update");
   const { w } = takeOver(id);
   if (w.finishing) throw new WorldsError("conflict", "upload is being completed");
   w.finishing = true;

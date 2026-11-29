@@ -92,20 +92,21 @@ export interface HandleResolution {
   canonical: string;
   handle: string;
   redirect_to: string | null; // set when an old/canonical alias was requested
+  profile: boolean; // false when the handle is known only from the sites it made
 }
 
 export async function resolveHandle(requested: string): Promise<HandleResolution | null> {
   if (!dbReady()) return null;
   const q = requested.toLowerCase();
   const [byHandle] = await sql`SELECT canonical, handle FROM profiles WHERE handle = ${q}`;
-  if (byHandle) return { canonical: byHandle.canonical, handle: byHandle.handle, redirect_to: null };
+  if (byHandle) return { canonical: byHandle.canonical, handle: byHandle.handle, redirect_to: null, profile: true };
   const [byCanon] = await sql`SELECT canonical, handle FROM profiles WHERE canonical = ${q}`;
-  if (byCanon) return { canonical: byCanon.canonical, handle: byCanon.handle, redirect_to: byCanon.handle === q ? null : byCanon.handle };
+  if (byCanon) return { canonical: byCanon.canonical, handle: byCanon.handle, redirect_to: byCanon.handle === q ? null : byCanon.handle, profile: true };
   const [hasSites] = await sql.unsafe(
     `SELECT 1 AS present FROM sites WHERE creator = $1 OR ${jsonArrayHas("contributors", "$1")} LIMIT 1`,
     [q],
   );
-  if (hasSites) return { canonical: q, handle: q, redirect_to: null };
+  if (hasSites) return { canonical: q, handle: q, redirect_to: null, profile: false };
   return null;
 }
 

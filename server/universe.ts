@@ -56,6 +56,7 @@ export async function creator(who: Identity | null, handle: string): Promise<Res
      ORDER BY updated_at DESC`,
     [res.canonical, viewerParam(who)],
   )) as SiteRow[];
+  if (!res.profile && !sites.length) throw new WorldsError("not_found", `no creator "${handle}"`);
   const [d] = await sql.unsafe(
     `SELECT count(*) AS n FROM deploys
      WHERE by_handle = $1 AND at > ${hoursAgo(90 * 24)}

@@ -2,7 +2,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { SQL } from "bun";
+import { Database } from "bun:sqlite";
 import * as Y from "yjs";
 
 // Restricted sites: everything about one is invisible to a member who can't view it.
@@ -132,6 +134,29 @@ describe("restricted sites (dev, subdomain routing)", () => {
   };
   const visits = async () => (await (await at("GET", `/api/v1/sites/${SITE}`, A)).json()).visits_30d as number;
   const err = async (res: Response) => ({ status: res.status, error: (await res.json()).error });
+  const deploy = async (site: string, email: string) => {
+    const form = new FormData();
+    form.set("site", site);
+    form.set("bundle", await bundle({ "index.html": `<h1>${site}</h1>` }), "bundle.tgz");
+    const res = await at("POST", "/api/v1/deploy", email, { form });
+    if (res.status !== 200) throw new Error(`deploy failed: ${res.status} ${await res.text()}`);
+  };
+  // Straight to the server's database, so the change never reaches its access sweep.
+  const rawSql = async (text: string, params: unknown[]) => {
+    const url = env.DATABASE_URL ?? "";
+    const kind = env.WORLDS_DB ?? (/^(sqlite:|file:|\.?\/|[^:]+\.(db|sqlite3?)$)/.test(url) ? "sqlite" : "postgres");
+    if (kind === "sqlite") {
+      const file = !url || /^[a-z+]+:\/\//.test(url) ? "worlds.sqlite" : url.replace(/^(sqlite|file):(\/\/)?/, "");
+      const db = new Database(isAbsolute(file) ? file : join(dir, file));
+      db.exec("PRAGMA busy_timeout = 5000");
+      db.query(text.replace(/\$\d+/g, "?")).run(...(params as never[]));
+      db.close();
+      return;
+    }
+    const db = new SQL(url || "postgres://world:world@localhost:5499/world");
+    await db.unsafe(text, params);
+    await db.close();
+  };
 
   beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), "worlds-restricted-"));
@@ -240,6 +265,50 @@ describe("restricted sites (dev, subdomain routing)", () => {
     expect(refused).toMatchObject({ op: "error", error: { code: "not_found", message: `no site named "${SITE}"` } });
   });
 
+  test("a site name is matched exactly, so another spelling of it is no site", async () => {
+    const upper = SITE.toUpperCase();
+    for (const who of [C, A]) {
+      expect(await err(await at("GET", `/u/${upper}/x.txt`, who))).toEqual({ status: 404, error: { code: "not_found", message: "no such upload" } });
+      const ghost = await (await at("GET", `/api/v1/db/notes?site=${GHOST}`, who)).text();
+      expect(await (await at("GET", `/api/v1/db/notes?site=${upper}`, who)).text()).toBe(ghost);
+    }
+  });
+
+  test("nothing can be planted under a name before its owner deploys it", async () => {
+    const owner = `hush-${RUN}@x.test`;
+    const name = `croma-${RUN}-plant`;
+    const hidden = { status: 404, error: { code: "not_found", message: `no site named "${name}"` } };
+    expect(await err(await at("POST", "/api/v1/db/notes", C, { site: name, body: { text: "planted" } }))).toEqual(hidden);
+    const up = new FormData();
+    up.set("file", new Blob(["planted"]), "planted.txt");
+    expect(await err(await at("POST", "/api/v1/uploads", C, { site: name, form: up }))).toEqual(hidden);
+    expect(await sock(C, name)).toBeNull();
+
+    await deploy(name, owner);
+    expect((await (await at("GET", "/api/v1/db/notes", owner, { site: name })).json()).items).toEqual([]);
+    expect((await (await at("GET", "/api/v1/db", owner, { site: name })).json()).items).toEqual([]);
+    expect((await (await at("GET", "/api/v1/uploads", owner, { site: name })).json()).items).toEqual([]);
+  });
+
+  test("a creator whose every site is hidden from the viewer answers like an unknown handle", async () => {
+    const handle = `hush-${RUN}`;
+    const res = await at("GET", `/api/v1/creators/${handle}`, C);
+    const unknown = await at("GET", `/api/v1/creators/${handle}-none`, C);
+    expect(res.status).toBe(404);
+    expect(await res.text()).toBe((await unknown.text()).replaceAll(`${handle}-none`, handle));
+    const own = await at("GET", `/api/v1/creators/${handle}`, `${handle}@x.test`);
+    expect((await own.json()).sites.map((s: { name: string }) => s.name)).toEqual([`croma-${RUN}-plant`]);
+  });
+
+  test("another owner's token gets the missing-site answer from the assets API", async () => {
+    const assets = (site: string) => fetch(`${BASE}/api/v1/assets/${site}`, { headers: { authorization: `Bearer ${tokenC}` } });
+    const res = await assets(SITE);
+    const ghost = await assets(GHOST);
+    expect(res.status).toBe(404);
+    expect(ghost.status).toBe(404);
+    expect(await res.text()).toBe((await ghost.text()).replaceAll(GHOST, SITE));
+  });
+
   test("the beacon doesn't count a visit from someone who can't view the site", async () => {
     const before = await visits();
     expect((await at("POST", "/api/v1/beacon/visit", C, { site: SITE })).status).toBe(204);
@@ -337,6 +406,23 @@ describe("restricted sites (dev, subdomain routing)", () => {
     expect((await at("GET", `/api/v1/sites/${SITE}`, B)).status).toBe(404);
     expect(await sock(B, SITE)).toBeNull();
   });
+
+  // The share is deleted in the database directly, so the sweep never runs and only the
+  // per-frame check can catch the socket once the access cache expires.
+  test("a socket that outlived its access is refused on its next frame", async () => {
+    const live = `croma-${RUN}-live`;
+    await deploy(live, A);
+    expect((await admin("POST", `${live}/shares`, tokenA, { email: B })).status).toBe(200);
+    const s = (await sock(B, live))!;
+    s.send({ op: "sub", id: "c1", kind: "channel", channel: "room" });
+    await s.next((f) => f.op === "ack" && f.id === "c1");
+
+    await rawSql("DELETE FROM site_shares WHERE site = $1 AND email = $2", [live, B]);
+    await Bun.sleep(5_500);
+    s.send({ op: "sub", id: "c2", kind: "channel", channel: "room" });
+    expect(await s.next((f) => f.id === "c2")).toMatchObject({ op: "error", error: { code: "not_found", message: `no site named "${live}"` } });
+    expect(await s.closed).toBe(4403);
+  }, 15_000);
 
   test("members opens it to everyone signed in and back to restricted hides it again", async () => {
     const opened = await admin("PUT", `${SITE}/visibility`, tokenA, { visibility: "members" });
@@ -448,5 +534,49 @@ describe("restricted sites (google, path routing)", () => {
     const own = await socket(`ws://localhost:${PORT}/api/v1/socket?site=${X}`, { cookie: session(OWNER) });
     expect(own).not.toBeNull();
     own!.ws.close();
+  });
+});
+
+describe("the platform registry", () => {
+  const HIDDEN = `reg-${RUN}-hidden`;
+  const OPEN = `reg-${RUN}-open`;
+  const who = { email: "reg@x.test", handle: "reg", name: "Reg", avatar: "" };
+  let dir: string;
+  let db: typeof import("../server/db");
+  let sites: typeof import("../server/sites");
+
+  // As in docs.test.ts: when another file already imported the server modules, these
+  // rows land in that database, so the names are unique and removed afterwards.
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "worlds-registry-"));
+    const keys = ["WORLDS_DB", "DATABASE_URL", "WORLDS_DATA_DIR"] as const;
+    const saved = keys.map((k) => process.env[k]);
+    Object.assign(process.env, { WORLDS_DB: "sqlite", DATABASE_URL: "registry-test.sqlite", WORLDS_DATA_DIR: dir });
+    db = await import("../server/db");
+    sites = await import("../server/sites");
+    keys.forEach((k, i) => (saved[i] === undefined ? delete process.env[k] : (process.env[k] = saved[i])));
+    if (!db.dbReady()) await db.initDb();
+  });
+
+  afterAll(async () => {
+    await sites.unpublishSiteDoc(OPEN).catch(() => {});
+    await db.sql`DELETE FROM sites WHERE name IN (${HIDDEN}, ${OPEN})`.catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  test("publishing a restricted site writes nothing and emits nothing", async () => {
+    const emitted: string[] = [];
+    const off = db.onChange((ev) => {
+      const name = (ev.doc as { name?: string } | null)?.name;
+      if (name === HIDDEN || name === OPEN) emitted.push(name);
+    });
+    await sites.upsertSite(HIDDEN, who, {}, "restricted");
+    await sites.upsertSite(OPEN, who, {}, "members");
+    await sites.publishSiteDoc(HIDDEN, true);
+    await sites.publishSiteDoc(OPEN, true);
+    off();
+    const rows = await db.sql`SELECT id FROM documents WHERE site = 'home' AND collection = 'sites' AND id IN (${`site_${HIDDEN}`}, ${`site_${OPEN}`})`;
+    expect(rows.map((r: { id: string }) => r.id)).toEqual([`site_${OPEN}`]);
+    expect(emitted).toEqual([OPEN]);
   });
 });
