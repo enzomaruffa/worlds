@@ -248,6 +248,8 @@ async function api(req: Request, url: URL, site: string): Promise<Response> {
 
   if (p[0] === "db") {
     if (method !== "GET") requireCsrf(req);
+    // home's collections mirror platform state; only the platform writes them.
+    if (method !== "GET" && site === "home") throw new WorldsError("forbidden", "home is read-only");
     const who = identityFrom(req);
     // Cross-world READS are open by default (?site=other) — writes always stay
     // Host-scoped. Inside the trust boundary hiding reads would be theater.
@@ -362,11 +364,11 @@ async function api(req: Request, url: URL, site: string): Promise<Response> {
 const server = Bun.serve<SocketData, never>({
   port: config.port,
   async fetch(req, srv) {
-    const url = new URL(req.url);
-    const site = siteFromRequest(req, url);
-    // Pages never take their site from the client: in path mode only /app/<site>/ serves one.
-    const pageSite = config.routing === "path" ? "home" : site;
     try {
+      const url = new URL(req.url);
+      const site = siteFromRequest(req, url);
+      // Pages never take their site from the client: in path mode only /app/<site>/ serves one.
+      const pageSite = config.routing === "path" ? "home" : site;
       const health = url.pathname === "/healthz" || url.pathname === "/readyz";
       if (config.authMode === "google" && !config.dev && !health && !knownHost(req.headers.get("host") ?? url.host)) {
         return new Response("not found", { status: 404 });
@@ -396,7 +398,12 @@ const server = Bun.serve<SocketData, never>({
       // navigations bounce to Google sign-in (on the base origin, so the cookie
       // is base-domain-scoped and covers every world); other requests get 401.
       if (config.authMode === "google" && !config.dev) {
-        if (!health && !sessionFrom(req)) {
+        const session = sessionFrom(req);
+        // The screenshot browser runs the deployed site's own JS, so its session can only look.
+        if (session?.snapshot && (unsafe || url.pathname === "/api/v1/socket")) {
+          return jsonError(new WorldsError("forbidden", "screenshot sessions are read-only"));
+        }
+        if (!health && !session) {
           // headless screenshot bot: a valid render token → brief snapshot session, then
           // redirect to the clean URL so the captured page (and its API calls) are authed.
           if (validRenderToken(url.searchParams.get("__render"))) {
