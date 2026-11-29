@@ -21,20 +21,45 @@ worlds.site;                    // {name, url} — populated after `await worlds
 ## Public pages (the open origin)
 
 A `public` site is also served to anyone at `https://<open-host>/sites/<site>/`. The same
-`/worlds.js` works there, with no sign-in. The SDK notices it is on that host from the
+`/worlds.js` works there, with no sign-in needed. The SDK notices it is on that host from the
 `/sites/<site>/` path and the host's `/api/v1/site` answer, and then:
 
-- `worlds.me()` resolves `null`, and nothing redirects to sign-in.
+- `worlds.me()` resolves `null` for a visitor, and nothing redirects to sign-in. When the
+  operator has turned on sign-in for the open origin (below) and the visitor signed in, it
+  resolves `{email, handle}`.
 - `worlds.db.collection(c)` can `list`, `get` and `subscribe` to the site's own collections
-  whose `.world.json` rule says `read: "public"`. Documents come without `created_by` unless the
-  rule sets `expose_author: true`. Any other collection, site or write rejects `not_found`.
+  whose `.world.json` rule says `read: "public"`, and, for a signed-in visitor, `read: "signed-in"`.
+  Documents come without `created_by` unless the rule sets `expose_author: true`. Any other
+  collection, site or write rejects `not_found`.
 - `worlds.ws`, `actors`, `room`, `rooms` and `doc` report a `forbidden` error (to `onError`, or
   the console); `worlds.ws.ping()` rejects. There is no leave pill and no visit beacon.
 
 ```js
 worlds.signIn();          // go through sign-in and come back to this page
-await worlds.signOut();   // end this browser's session
+await worlds.signOut();   // end this browser's session (on the open origin, the page reloads)
 ```
+
+### Signing in on the open origin
+
+Sign-in there is optional and off by default. It goes through a Cloudflare Access
+application that covers only `/auth/login` on the open host. Access signs the visitor in and
+forwards the request with a signed JWT. Worlds checks it against the team's keys and sets
+its own session cookie for the open host, valid for 30 days. That session only counts on
+`public` sites: it makes `read: "signed-in"` collections readable and fills in `me()`. It
+never opens a `members` or `restricted` site, and it is not a session on the platform
+origin. Sites on the open origin share one host, so one sign-in covers every public site.
+
+To turn it on, the operator:
+
+1. In Cloudflare Zero Trust, adds a self-hosted Access application whose only destination
+   is `<open-host>/auth/login` (the path, not the whole host).
+2. Gives it an Allow policy listing the emails that may sign in, with Google (or any
+   identity provider that supplies an email) as the login method.
+3. Copies the application's AUD tag, and the team domain (`<team>.cloudflareaccess.com`).
+4. Sets `WORLDS_OPEN_ACCESS_TEAM` to the team domain and `WORLDS_OPEN_ACCESS_AUD` to the AUD
+   tag, next to a random `WORLDS_SESSION_SECRET`, and restarts Worlds.
+
+Without both variables, `/auth/login` on the open host is the same 404 as any other path.
 
 When the server closes the socket with code 4401 or 4403 (sign-in needed, or the site went
 private), the SDK stops reconnecting, on either origin.

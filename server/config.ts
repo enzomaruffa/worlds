@@ -47,6 +47,33 @@ function openOrigin(raw: string | undefined, host: string | null): string | null
   return u.origin;
 }
 
+// The Cloudflare Access team for open-origin sign-in, e.g. "team.cloudflareaccess.com".
+function accessTeam(raw: string | undefined): string | null {
+  const t = (raw ?? "").trim().toLowerCase();
+  if (!t) return null;
+  if (!/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(t)) {
+    throw new Error(`WORLDS_OPEN_ACCESS_TEAM: "${raw}" must be a bare hostname such as team.cloudflareaccess.com`);
+  }
+  return t;
+}
+
+function accessAud(raw: string | undefined): string | null {
+  const a = (raw ?? "").trim().toLowerCase();
+  if (!a) return null;
+  if (!/^[0-9a-f]{16,128}$/.test(a)) throw new Error("WORLDS_OPEN_ACCESS_AUD must be the Access application's hex AUD tag");
+  return a;
+}
+
+// Tests serve their own signing keys; nothing but a loopback URL is accepted.
+function accessCertsUrl(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const u = new URL(raw);
+  if (!/^https?:$/.test(u.protocol) || !["127.0.0.1", "localhost", "[::1]"].includes(u.hostname)) {
+    throw new Error("WORLDS_OPEN_ACCESS_CERTS_URL must be a loopback http(s) URL");
+  }
+  return u.href;
+}
+
 const OPEN_HOST = hostName(process.env.WORLDS_OPEN_HOST);
 
 export const config = {
@@ -103,6 +130,11 @@ export const config = {
   openOrigin: openOrigin(process.env.WORLDS_OPEN_ORIGIN, OPEN_HOST),
   // `old/path=site,…`: /sites/old/path/… on the open origin answers 301 to /sites/site/….
   openRedirects: openRedirects(process.env.WORLDS_OPEN_REDIRECTS),
+  // Optional sign-in on the open origin through a Cloudflare Access application that covers
+  // only its /auth/login. Both set turns it on.
+  openAccessTeam: accessTeam(process.env.WORLDS_OPEN_ACCESS_TEAM),
+  openAccessAud: accessAud(process.env.WORLDS_OPEN_ACCESS_AUD),
+  openAccessCertsUrl: accessCertsUrl(process.env.WORLDS_OPEN_ACCESS_CERTS_URL),
   // HMAC key for the session cookie — MUST be set to a random value in production.
   // `||` so a present-but-empty var takes the dev value and trips the guard below.
   sessionSecret: process.env.WORLDS_SESSION_SECRET || DEV_SESSION_SECRET,
@@ -122,6 +154,15 @@ if (config.authMode === "google" && !config.dev && config.sessionSecret === DEV_
 
 if (config.openHost && config.openHost === hostName(config.baseDomain)) {
   throw new Error("WORLDS_OPEN_HOST must differ from WORLDS_BASE_DOMAIN, or the platform would be served as the open origin");
+}
+
+if (!config.openAccessTeam !== !config.openAccessAud) {
+  throw new Error("WORLDS_OPEN_ACCESS_TEAM and WORLDS_OPEN_ACCESS_AUD are set together, or not at all");
+}
+if (config.openAccessTeam && !config.openHost) throw new Error("WORLDS_OPEN_ACCESS_TEAM needs WORLDS_OPEN_HOST");
+// Open-origin sessions are sealed with this key in every auth mode, gateway included.
+if (config.openAccessTeam && !config.dev && config.sessionSecret === DEV_SESSION_SECRET) {
+  throw new Error("WORLDS_OPEN_ACCESS_TEAM needs WORLDS_SESSION_SECRET set to a random value (openssl rand -hex 32)");
 }
 
 export const SITE_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;

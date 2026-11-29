@@ -4,15 +4,18 @@ import { collectionRule, sitePolicies } from "../policies";
 import { COLLECTION } from "../dbquery";
 import { openSite } from "./site";
 import { redactDocs } from "./redact";
+import { openReadable, openSessionFrom, type OpenSession } from "./auth";
 
 // The open origin's socket: live updates for a public site's `read: "public"`
-// collections, and nothing else. It answers `sub`/`unsub` of `kind: "db"` for the
-// socket's own site; every other frame gets `not_found`.
+// collections, plus its `read: "signed-in"` ones for a signed-in visitor, and nothing
+// else. It answers `sub`/`unsub` of `kind: "db"` for the socket's own site; every other
+// frame gets `not_found`.
 
 export interface OpenSocketData {
   origin: "open";
   site: string;
   ip: string;
+  session: OpenSession | null;
   subs: Map<string, string>; // sub id -> collection
 }
 
@@ -47,7 +50,7 @@ export async function upgradeOpenSocket(req: Request, url: URL, host: OpenSocket
   const ip = clientIp(req, host.peer);
   const held = socketsPerIp.get(ip) ?? 0;
   if (held >= MAX_SOCKETS_PER_IP) return false;
-  if (!host.upgrade({ origin: "open", site, ip, subs: new Map() })) return false;
+  if (!host.upgrade({ origin: "open", site, ip, session: openSessionFrom(req), subs: new Map() })) return false;
   socketsPerIp.set(ip, held + 1);
   return true;
 }
@@ -75,7 +78,7 @@ async function subscribe(ws: WS, id: string, frame: Record<string, unknown>): Pr
   }
   const site = await openSite(ws.data.site);
   const rule = site ? collectionRule(await sitePolicies(site.name), collection) : null;
-  if (!site || rule?.read !== "public") return refuse(ws, id);
+  if (!site || !openReadable(rule, ws.data.session)) return refuse(ws, id);
   if (ws.readyState !== 1) return;
 
   dropSub(ws, id);
@@ -109,10 +112,10 @@ async function deliver(ev: ChangeEvent): Promise<void> {
   // Checked again here: a redeploy or a visibility flip may have landed since the subscribe.
   const site = await openSite(ev.site);
   const rule = site ? collectionRule(await sitePolicies(site.name), ev.collection) : null;
-  if (!site || rule?.read !== "public" || site.exposedFromSeq === null || ev.seq <= site.exposedFromSeq) return;
+  if (!site || !rule || site.exposedFromSeq === null || ev.seq <= site.exposedFromSeq) return;
   const [doc] = await redactDocs([ev.doc], rule);
   for (const [ws, id] of subscribers.get(scope(ev.site, ev.collection)) ?? []) {
-    if (ws.data.site !== ev.site || ws.data.subs.get(id) !== ev.collection) continue;
+    if (ws.data.site !== ev.site || ws.data.subs.get(id) !== ev.collection || !openReadable(rule, ws.data.session)) continue;
     ws.send(JSON.stringify({ op: "event", id, type: ev.type, doc, cursor: ev.cursor }));
   }
 }
@@ -136,13 +139,13 @@ export async function openAccessChanged(site: string): Promise<void> {
   }
 }
 
-// After a deploy: subscriptions to a collection that is no longer `read: "public"` end.
+// After a deploy: subscriptions to a collection this socket may no longer read end.
 export async function openRulesChanged(site: string): Promise<void> {
   const policies = await sitePolicies(site);
   for (const ws of sockets) {
     if (ws.data.site !== site) continue;
     for (const [id, collection] of [...ws.data.subs]) {
-      if (collectionRule(policies, collection)?.read === "public") continue;
+      if (openReadable(collectionRule(policies, collection), ws.data.session)) continue;
       dropSub(ws, id);
       refuse(ws, id);
     }

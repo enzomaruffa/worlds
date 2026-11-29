@@ -16,7 +16,7 @@ export async function redactDocs(docs: unknown[], rule: CollectionRule | null): 
   });
 }
 
-async function chosenHandles(canonicals: string[]): Promise<Map<string, string>> {
+export async function chosenHandles(canonicals: string[]): Promise<Map<string, string>> {
   const unique = [...new Set(canonicals)];
   if (!unique.length) return new Map();
   const rows = (await sql.unsafe(

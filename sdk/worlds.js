@@ -1605,7 +1605,7 @@
   var worlds = {
     WorldsError,
     site: { name: null, url: null },
-    me: async () => await openOrigin ? null : call("GET", "/api/v1/me"),
+    me: async () => await openOrigin ? call("GET", "/api/v1/me").catch(() => null) : call("GET", "/api/v1/me"),
     db: {
       collection,
       collections: () => collections(),
@@ -1637,10 +1637,18 @@
     return s;
   }).catch(() => worlds.site);
   worlds.signIn = () => {
-    location.assign(`/auth/login?rd=${encodeURIComponent(location.href)}`);
+    if (originPending()) {
+      openOrigin.then(() => worlds.signIn());
+      return;
+    }
+    const here = new URL(location.href);
+    const back = isOpen() ? `${here.pathname}${here.search}${here.hash}` : location.href;
+    location.assign(`/auth/login?rd=${encodeURIComponent(back)}`);
   };
   worlds.signOut = async () => {
     await fetch("/auth/logout", { method: "POST", headers: HEADERS }).catch(() => {});
+    if (isOpen() && typeof location.reload === "function")
+      location.reload();
   };
   worlds.ready.then((s) => {
     if (!isOpen())

@@ -82,9 +82,10 @@ When the operator sets `WORLDS_OPEN_HOST` (e.g. `static.example.com`), a `public
 files are served there at `https://static.example.com/sites/<site>/…`, with no sign-in. Only the
 deployed files and assets are served, plus `/worlds.js`; files and folders whose name starts with
 `.` (such as `.world.json`) are not. A page there can also read, and subscribe to, the
-site's own collections whose rule says `read: "public"` (see `sdk.md`, "Public pages"). Nothing
-else is reachable on that host: no other collection or site, no writes, uploads, AI, channels or
-documents, and every other path gets the same 404. Setting the site back to `members` or
+site's own collections whose rule says `read: "public"`, plus `read: "signed-in"` ones for a
+visitor who signed in through the operator's optional Access sign-in (see `sdk.md`, "Public
+pages"). Nothing else is reachable on that host: no other collection or site, no writes,
+uploads, AI, channels or documents, and every other path gets the same 404. Setting the site back to `members` or
 `restricted` takes it off the open origin on the next request and closes its open sockets.
 
 ### Document schemas (`.world.json` → `docs`)
