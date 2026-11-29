@@ -7,7 +7,11 @@ import { WorldsError } from "./errors";
 // when WORLDS_AUTH=google (the self-host default). With WORLDS_AUTH=gateway an
 // upstream proxy injects the verified email instead and these routes are unused.
 
-const COOKIE = "world_session";
+// Path mode over https serves everything from one host, so the browser can enforce that the
+// cookie is host-only and Secure: a sibling *.<domain> page can then neither set nor shadow it.
+export const SESSION_COOKIE = config.routing === "path" && (config.publicOrigin?.startsWith("https:") ?? false)
+  ? "__Host-world_session"
+  : "world_session";
 const SNAPSHOT_COOKIE = "world_snapshot";
 export const SNAPSHOT_EMAIL = "snapshot@worlds.local";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -28,6 +32,7 @@ export function gisMode(): boolean {
 
 export interface Session {
   email: string;
+  snapshot?: boolean;
   name: string;
   picture: string;
 }
@@ -111,7 +116,10 @@ function sessionIn(req: Request, cookie: string, typ: TokenType): Session | null
 }
 
 export function sessionFrom(req: Request): Session | null {
-  return sessionIn(req, COOKIE, "session") ?? sessionIn(req, SNAPSHOT_COOKIE, "snapshot");
+  const s = sessionIn(req, SESSION_COOKIE, "session");
+  if (s) return s;
+  const snap = sessionIn(req, SNAPSHOT_COOKIE, "snapshot");
+  return snap && { ...snap, snapshot: true };
 }
 
 // Screenshot bot: postDeploy mints a short render token; the sign-in wall trades it
@@ -139,19 +147,22 @@ function origin(req: Request): string {
   return config.publicOrigin ?? new URL(req.url).origin;
 }
 
-// Only allow same-app redirect targets (relative, or a host under baseDomain).
+// Only same-app http(s) targets: the base host, or a site host in subdomain mode. Browsers
+// drop tabs and newlines from URLs and read "\" as "/", so either could turn a path into
+// another origin.
 function safeReturn(rd: string | undefined): string {
-  if (!rd) return "/";
-  // "//evil.com" and "/\evil.com" are relative-looking but resolve to another origin.
-  if (/^\/[/\\]/.test(rd)) return "/";
-  if (rd.startsWith("/")) return rd;
+  if (!rd || /[\u0000-\u001f\u007f\\]/.test(rd)) return "/";
+  const base = config.baseDomain.split(":")[0]!.toLowerCase();
+  let u: URL;
   try {
-    const u = new URL(rd);
-    const host = u.hostname;
-    const base = config.baseDomain.split(":")[0]!;
-    if (host === base || host.endsWith(`.${base}`)) return rd;
-  } catch { /* not a URL */ }
-  return "/";
+    u = new URL(rd, config.publicOrigin ?? `https://${base}`);
+  } catch {
+    return "/";
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return "/";
+  const host = u.hostname;
+  if (host !== base && !(config.routing === "subdomain" && host.endsWith(`.${base}`))) return "/";
+  return rd.startsWith("/") ? `${u.pathname}${u.search}${u.hash}` : u.href;
 }
 
 export function loginUrl(req: Request, rd: string): string {
@@ -292,13 +303,20 @@ export async function handleAuth(req: Request, path: string): Promise<Response> 
     return new Response(JSON.stringify({ ok: true }), {
       headers: {
         "content-type": "application/json",
-        "set-cookie": `${COOKIE}=${session}; Max-Age=${SESSION_TTL_MS / 1000}${cookieAttrs(req)}`,
+        "set-cookie": `${SESSION_COOKIE}=${session}; Max-Age=${SESSION_TTL_MS / 1000}${cookieAttrs(req)}`,
       },
     });
   }
 
   if (path === "/auth/logout") {
-    return redirect("/", `${COOKIE}=; Max-Age=0${cookieAttrs(req)}`);
+    if (req.method !== "POST") return new Response("use POST", { status: 405, headers: { allow: "POST" } });
+    return new Response(null, {
+      status: 204,
+      headers: [
+        ["set-cookie", `${SESSION_COOKIE}=; Max-Age=0${cookieAttrs(req)}`],
+        ["set-cookie", `${SNAPSHOT_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`],
+      ],
+    });
   }
 
   if (path === "/auth/callback") {
@@ -336,7 +354,7 @@ export async function handleAuth(req: Request, path: string): Promise<Response> 
       picture: claims.picture ?? "",
       exp: Date.now() + SESSION_TTL_MS,
     });
-    return redirect(safeReturn(state.rd), `${COOKIE}=${session}; Max-Age=${SESSION_TTL_MS / 1000}${cookieAttrs(req)}`);
+    return redirect(safeReturn(state.rd), `${SESSION_COOKIE}=${session}; Max-Age=${SESSION_TTL_MS / 1000}${cookieAttrs(req)}`);
   }
 
   return new Response("not found", { status: 404 });

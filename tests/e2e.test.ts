@@ -623,14 +623,13 @@ describe("realtime", () => {
   });
 
   test("db subscription receives create events over the socket", async () => {
-    const ws = new WebSocket(`ws://localhost:${PORT}/api/v1/socket`, "worlds.v1");
+    const ws = new WebSocket(`ws://localhost:${PORT}/api/v1/socket`, { protocols: ["worlds.v1"], headers: { host: `${S1}.worlds.localhost` } } as never);
     const got: Record<string, unknown>[] = [];
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("no event within 3s")), 3000);
       ws.onopen = () => {
         ws.send(JSON.stringify({ op: "sub", id: "s1", kind: "db", collection: "live" }));
-        // The socket carries no Host header here, so it lands on site "home" — write there too.
-        setTimeout(() => req("POST", "/api/v1/db/live", { body: { ping: 1 }, site: "home" }), 150);
+        setTimeout(() => req("POST", "/api/v1/db/live", { body: { ping: 1 }, site: S1 }), 150);
       };
       ws.onmessage = (m) => {
         const f = JSON.parse(String(m.data));
@@ -1019,7 +1018,7 @@ describe("auth (google mode)", () => {
     expect(res.status).toBe(401);
   });
   test("subdomain mode scopes the session cookie to the base domain", async () => {
-    const res = await fetch(`${GBASE}/auth/logout`, { redirect: "manual" });
+    const res = await fetch(`${GBASE}/auth/logout`, { method: "POST", redirect: "manual" });
     expect(res.headers.get("set-cookie")).toContain("Domain=.worlds.localhost");
   });
   test("a valid session is found behind a stale cookie of the same name", async () => {
@@ -1077,7 +1076,7 @@ describe("auth (google GIS mode — client id, no secret)", () => {
     const rd = "/</script><script>globalThis.pwned=1</script>";
     const html = await (await fetch(`${GBASE}/auth/login?rd=${encodeURIComponent(rd)}`)).text();
     expect(html).not.toContain("</script><script>");
-    expect(html).toContain("\\u003c/script");
+    expect(html).not.toContain("<script>globalThis");
   });
   test("a protocol-relative return target falls back to /", async () => {
     const html = await (await fetch(`${GBASE}/auth/login?rd=${encodeURIComponent("//evil.example")}`)).text();
@@ -1201,7 +1200,7 @@ describe("security (google + path routing, the prod shape)", () => {
 
   const exp = () => Date.now() + 3_600_000;
   const cookie = (email = "tester@example.com") =>
-    `world_session=${sealAs(SECRET, "session", { email, name: "Tester", picture: "", exp: exp() })}`;
+    `__Host-world_session=${sealAs(SECRET, "session", { email, name: "Tester", picture: "", exp: exp() })}`;
   const at = (path: string, init: RequestInit & { headers?: Record<string, string> } = {}) =>
     fetch(`${SB}${path}`, { redirect: "manual", ...init, headers: { host: HOST, ...(init.headers ?? {}) } });
   const rpc = (headers: Record<string, string>, body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} })) =>
@@ -1249,11 +1248,11 @@ describe("security (google + path routing, the prod shape)", () => {
   });
 
   async function rejectedAsSession(token: string) {
-    const page = await at(`/app/${SITE}/`, { headers: { cookie: `world_session=${token}`, accept: "text/html" } });
+    const page = await at(`/app/${SITE}/`, { headers: { cookie: `__Host-world_session=${token}`, accept: "text/html" } });
     expect(page.status).toBe(302);
     expect(page.headers.get("location")).toContain("/auth/login");
     expect(await page.text()).not.toContain(SITE);
-    expect((await at("/api/v1/me", { headers: { cookie: `world_session=${token}` } })).status).toBe(401);
+    expect((await at("/api/v1/me", { headers: { cookie: `__Host-world_session=${token}` } })).status).toBe(401);
   }
 
   test("a sign-in state token is not a session", async () => {
@@ -1286,23 +1285,58 @@ describe("security (google + path routing, the prod shape)", () => {
     expect(await page.text()).toContain(`secret ${SITE}`);
     const me = await (await fetch(`${SB}/api/v1/me`, { headers: { cookie: snap } })).json();
     expect(me.email).toBe("snapshot@worlds.local");
-    // the browser it runs in sends its own loopback Origin on writes and socket upgrades
+    // the site's own JS runs in that browser, so the session can look but never write
     const write = await fetch(`${SB}/api/v1/db/shots`, {
       method: "POST",
-      headers: { cookie: snap, origin: SB, "x-worlds-csrf": "1", "x-worlds-site": SITE, "content-type": "application/json" },
+      headers: { cookie: snap, "x-worlds-csrf": "1", "x-worlds-site": SITE, "content-type": "application/json" },
       body: JSON.stringify({ ok: 1 }),
     });
-    expect(write.status).toBe(200);
-    expect(await wsOpens({ cookie: snap, origin: SB })).toBe(true);
+    expect(write.status).toBe(403);
+    const mcp = await fetch(`${SB}/mcp`, {
+      method: "POST",
+      headers: { cookie: snap, "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    expect(mcp.status).toBe(403);
+    expect(await wsOpens({ cookie: snap })).toBe(false);
+    expect(await wsOpens({ cookie: snap, origin: SB })).toBe(false);
 
     await rejectedAsSession(value);
   });
 
-  test("the path-mode session cookie is host-only", async () => {
-    const res = await at("/auth/logout");
+  test("the path-mode session cookie is host-only, and logout needs a POST", async () => {
+    expect((await at("/auth/logout")).status).toBe(405);
+    const res = await at("/auth/logout", { method: "POST" });
     const set = res.headers.get("set-cookie")!;
-    expect(set).toContain("world_session=");
+    expect(set).toContain("__Host-world_session=");
     expect(set).not.toContain("Domain=");
+    expect((await at("/auth/logout", { method: "POST", headers: { origin: EVIL } })).status).toBe(403);
+  });
+
+  test("a sign-in return target never leaves the platform or runs script", async () => {
+    // code flow: the return target rides in the sealed state, whose payload is plain base64url JSON
+    const rdOf = async (rd: string) => {
+      const loc = (await at(`/auth/login?rd=${encodeURIComponent(rd)}`)).headers.get("location")!;
+      const state = new URL(loc).searchParams.get("state")!;
+      return JSON.parse(Buffer.from(state.slice(0, state.lastIndexOf(".")), "base64url").toString()).rd as string;
+    };
+    expect(await rdOf(`javascript://${HOST}/%0aalert(document.domain)`)).toBe("/");
+    expect(await rdOf("/\t/evil.example/pwn")).toBe("/");
+    expect(await rdOf("/\n/evil.example")).toBe("/");
+    expect(await rdOf("/\\evil.example")).toBe("/");
+    expect(await rdOf("//evil.example")).toBe("/");
+    expect(await rdOf(`https://x.${HOST}/`)).toBe("/");
+    expect(await rdOf(`${OWN}/app/${SITE}/?a=1`)).toBe(`${OWN}/app/${SITE}/?a=1`);
+    expect(await rdOf("/app/x/#y")).toBe("/app/x/#y");
+  });
+
+  test("home is read-only to users", async () => {
+    const res = await at("/api/v1/db/sites", {
+      method: "POST",
+      headers: { cookie: cookie(), origin: OWN, "x-worlds-csrf": "1", "x-worlds-site": "home", "content-type": "application/json" },
+      body: JSON.stringify({ name: "fake" }),
+    });
+    expect(res.status).toBe(403);
   });
 
   test("an unknown host is 404, its health checks are not", async () => {

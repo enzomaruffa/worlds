@@ -14,7 +14,7 @@ COPY homepage ./homepage
 COPY tutorial ./tutorial
 COPY docsite ./docsite
 COPY universe ./universe
-ENV WORLDS_PORT=8420 WORLDS_DATA_DIR=/data WORLDS_CHROME=/usr/bin/chromium
+ENV NODE_ENV=production WORLDS_PORT=8420 WORLDS_DATA_DIR=/data WORLDS_CHROME=/usr/bin/chromium
 RUN mkdir -p /data
 EXPOSE 8420
 CMD ["bun", "server/index.ts"]

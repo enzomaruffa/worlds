@@ -21,18 +21,17 @@ function hostHeader(req: Request): string {
   return (req.headers.get("host") ?? new URL(req.url).host).toLowerCase();
 }
 
-// The origins a browser page served by this server can have. Subdomain mode gives each
-// site its own origin, so only the scheme comes from the public origin there. A loopback
-// Host also admits its own origin: the screenshot browser loads sites over localhost.
-function ownOrigins(req: Request): string[] {
+// The origin a browser page served by this server has. Subdomain mode gives each site its
+// own origin, so only the scheme comes from the public origin there.
+function ownOrigin(req: Request): string {
   const host = hostHeader(req);
-  const url = new URL(req.url);
-  const scheme = url.protocol === "https:" || req.headers.get("x-forwarded-proto") === "https" ? "https:" : "http:";
-  const local = `${scheme}//${host}`;
-  if (!config.publicOrigin) return [local];
+  if (!config.publicOrigin) {
+    const url = new URL(req.url);
+    const scheme = url.protocol === "https:" || req.headers.get("x-forwarded-proto") === "https" ? "https:" : "http:";
+    return `${scheme}//${host}`;
+  }
   const pub = new URL(config.publicOrigin);
-  const own = (config.routing === "path" ? pub.origin : `${pub.protocol}//${host}`).toLowerCase();
-  return isLoopback(host) ? [own, local] : [own];
+  return (config.routing === "path" ? pub.origin : `${pub.protocol}//${host}`).toLowerCase();
 }
 
 // True when the request carries an Origin that is not this server's own. A request with
@@ -40,5 +39,5 @@ function ownOrigins(req: Request): string[] {
 export function foreignOrigin(req: Request): boolean {
   const origin = req.headers.get("origin");
   if (origin === null) return false;
-  return !ownOrigins(req).includes(origin.toLowerCase());
+  return ownOrigin(req) !== origin.toLowerCase();
 }
