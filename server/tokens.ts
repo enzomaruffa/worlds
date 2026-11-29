@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { config } from "./config";
 import { sql, requireDb } from "./db";
 import { WorldsError, json } from "./errors";
 import { asText, jsonArg, jsonParam, NOW } from "./dialect";
@@ -101,6 +102,8 @@ export async function handleAdminTokens(req: Request, rest: string[]): Promise<R
   const email = ownerEmail(who);
   if (rest.length === 0 && req.method === "GET") return json({ items: await listTokens(email) });
   if (rest.length === 0 && req.method === "POST") {
+    // Writer tokens only ever act on the open origin.
+    if (!config.publicSites) throw new WorldsError("not_found", "no such endpoint: POST /api/v1/admin/tokens (WORLDS_PUBLIC_SITES=off)");
     const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body || typeof body !== "object") throw new WorldsError("invalid_request", "expected a JSON object");
     if (typeof body.site !== "string") throw new WorldsError("invalid_request", "site is required");

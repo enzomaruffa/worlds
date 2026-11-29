@@ -116,11 +116,13 @@ function sessionIn(req: Request, cookie: string, typ: TokenType): Session | null
   return null;
 }
 
-export function sessionFrom(req: Request): Session | null {
-  const s = sessionIn(req, SESSION_COOKIE, "session");
-  if (s) return s;
+export function snapshotFrom(req: Request): Session | null {
   const snap = sessionIn(req, SNAPSHOT_COOKIE, "snapshot");
   return snap && { ...snap, snapshot: true };
+}
+
+export function sessionFrom(req: Request): Session | null {
+  return sessionIn(req, SESSION_COOKIE, "session") ?? snapshotFrom(req);
 }
 
 // Screenshot bot: postDeploy mints a short render token; the sign-in wall trades it

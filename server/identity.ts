@@ -1,6 +1,6 @@
 import { config } from "./config";
 import { WorldsError } from "./errors";
-import { sessionFrom } from "./auth";
+import { sessionFrom, type Session } from "./auth";
 
 export interface Identity {
   email: string;
@@ -35,6 +35,28 @@ function mk(email: string, name?: string, picture?: string): Identity {
   return { email, handle, name: name || deriveName(handle), avatar: picture || avatarFor(email) };
 }
 
+export function gatewayEmail(req: Request): string | null {
+  for (const h of EMAIL_HEADERS) {
+    const email = req.headers.get(h);
+    if (email) return email;
+  }
+  return null;
+}
+
+export function sessionIdentity(s: Session): Identity {
+  const who: Identity = { ...mk(s.email, s.name, s.picture), via: "cookie" };
+  if (s.snapshot && s.site) who.snapshot = s.site;
+  return who;
+}
+
+// Gateway mode trusts no cookie of its own, so the server vets the screenshot browser's
+// snapshot session once per request (loopback callers only) and identityFrom reads it here.
+const snapshots = new WeakMap<Request, Identity>();
+
+export function rememberSnapshot(req: Request, s: Session): void {
+  snapshots.set(req, sessionIdentity(s));
+}
+
 // Only the wt_ prefix counts: a gateway may forward its own Authorization header.
 const BEARER = /^Bearer\s+(wt_\S*)\s*$/i;
 
@@ -65,19 +87,17 @@ export function identityFrom(req: Request): Identity {
   if (config.dev) return { ...mk(req.headers.get("x-auth-request-email") || "dev@localhost"), via: "dev" };
 
   if (config.authMode === "gateway") {
-    for (const h of EMAIL_HEADERS) {
-      const email = req.headers.get(h);
-      if (email) return { ...mk(email), via: "gateway" };
-    }
+    const email = gatewayEmail(req);
+    if (email) return { ...mk(email), via: "gateway" };
+    const snap = snapshots.get(req);
+    if (snap) return snap;
     throw new WorldsError("unauthorized", "no verified identity on request");
   }
 
   // google: our signed session cookie carries the verified Google identity.
   const s = sessionFrom(req);
   if (!s) throw new WorldsError("unauthorized", "sign in required");
-  const who: Identity = { ...mk(s.email, s.name, s.picture), via: "cookie" };
-  if (s.snapshot && s.site) who.snapshot = s.site;
-  return who;
+  return sessionIdentity(s);
 }
 
 // Site pages share the platform origin and the viewer's cookie, so admin actions

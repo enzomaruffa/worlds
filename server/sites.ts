@@ -180,7 +180,7 @@ export async function upsertSite(
   name: string,
   who: Identity,
   meta: SiteMeta,
-  visibility: Visibility = "restricted",
+  visibility: Visibility = config.defaultVisibility,
 ): Promise<{ created: boolean }> {
   requireDb();
   const category = meta.category && meta.category in CATEGORIES ? meta.category : "misc";

@@ -1,6 +1,6 @@
 import { SQL } from "bun";
 import { join, isAbsolute } from "node:path";
-import { config } from "./config";
+import { config, SEED_CREATOR } from "./config";
 import { WorldsError } from "./errors";
 import { openSqlite } from "./sqlite";
 import { restoreSqlite, startSqliteSnapshots } from "./dbsnapshot";
@@ -51,6 +51,7 @@ export async function initDb(): Promise<void> {
     if (isSqlite) await migrateSqlite();
     else await migratePostgres();
     await backfillOwnerEmails(config.ownerBackfill);
+    if (config.ownerBackfillDomain) await backfillOwnerDomain(config.ownerBackfillDomain);
     // A public site with no recorded exposure counts as exposed from now on.
     await sql.unsafe(`UPDATE sites SET exposed_from_seq = ${LAST_EVENT_SEQ} WHERE visibility = 'public' AND exposed_from_seq IS NULL`);
     ready = true;
@@ -366,6 +367,17 @@ async function migrateSqlite(): Promise<void> {
 export async function backfillOwnerEmails(pairs: { handle: string; email: string }[]): Promise<void> {
   for (const { handle, email } of pairs) {
     await sql`UPDATE sites SET owner_email = ${email} WHERE owner_email IS NULL AND creator = ${handle}`;
+  }
+}
+
+// A creator is the email local part it signed in with, so on a one-domain instance the
+// owner is recoverable from it. Anything that isn't a plain local part is left alone.
+const PLAIN_HANDLE = /^[a-z0-9][a-z0-9._+-]*$/;
+
+export async function backfillOwnerDomain(domain: string): Promise<void> {
+  for (const { name, creator } of (await sql`SELECT name, creator FROM sites WHERE owner_email IS NULL`) as { name: string; creator: string }[]) {
+    if (creator === SEED_CREATOR || !PLAIN_HANDLE.test(creator)) continue;
+    await sql`UPDATE sites SET owner_email = ${`${creator}@${domain}`} WHERE name = ${name} AND owner_email IS NULL`;
   }
 }
 
