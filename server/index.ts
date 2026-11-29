@@ -5,6 +5,7 @@ import { bearerToken, gatewayEmail, identityFrom, rememberSnapshot, requireCsrf,
 import { authenticate, handleAdminTokens } from "./tokens";
 import { store } from "./blobstore";
 import { initDb, sql, requireDb, onDbReady } from "./db";
+import { finalSnapshot } from "./dbsnapshot";
 import { handleDeploy, handleDeployFolder } from "./deploy";
 import { handleDeleteSite } from "./remove";
 import { serveSite, siteNotFound } from "./staticsite";
@@ -576,10 +577,16 @@ const server = Bun.serve<SocketData | OpenSocketData, never>({
   websocket: withOpenSockets(websocket),
 });
 
-// Open documents snapshot on the way out so a restart replays nothing.
+// Open documents flush into the database, then the database goes to S3, so a restart
+// replays nothing and loses nothing.
+let stopping = false;
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.on(signal, () => {
-    docs.closeAllRooms().finally(() => process.exit(0));
+    if (stopping) return;
+    stopping = true;
+    docs.closeAllRooms()
+      .finally(() => finalSnapshot())
+      .finally(() => process.exit(0));
   });
 }
 

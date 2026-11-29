@@ -56,7 +56,7 @@ export async function initDb(): Promise<void> {
     await sql.unsafe(`UPDATE sites SET exposed_from_seq = ${LAST_EVENT_SEQ} WHERE visibility = 'public' AND exposed_from_seq IS NULL`);
     ready = true;
     console.log("db: ready");
-    if (isSqlite) startSqliteSnapshots(sql, SQLITE_FILE);
+    if (isSqlite) startSqliteSnapshots(sql);
     startPrune();
     for (const fn of readyHooks) void Promise.resolve(fn()).catch(() => {});
   } catch (e) {
