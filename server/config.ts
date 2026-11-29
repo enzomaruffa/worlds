@@ -84,6 +84,30 @@ function turnstileVerifyUrl(raw: string | undefined): string | null {
   return u.href;
 }
 
+function onOff(name: string, raw: string | undefined): boolean {
+  const v = (raw ?? "").trim().toLowerCase();
+  if (v === "" || v === "on") return true;
+  if (v === "off") return false;
+  throw new Error(`${name}: "${raw}" must be on or off`);
+}
+
+function defaultVisibility(raw: string | undefined): "members" | "restricted" {
+  const v = (raw ?? "").trim().toLowerCase() || "restricted";
+  if (v !== "members" && v !== "restricted") {
+    throw new Error(`WORLDS_DEFAULT_VISIBILITY: "${raw}" must be members or restricted`);
+  }
+  return v;
+}
+
+function ownerBackfillDomain(raw: string | undefined): string | null {
+  const d = (raw ?? "").trim().toLowerCase().replace(/^@/, "");
+  if (!d) return null;
+  if (!/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/.test(d)) {
+    throw new Error(`WORLDS_OWNER_BACKFILL_DOMAIN: "${raw}" must be an email domain such as example.com`);
+  }
+  return d;
+}
+
 const OPEN_HOST = hostName(process.env.WORLDS_OPEN_HOST);
 
 export const config = {
@@ -132,6 +156,12 @@ export const config = {
   deployers: emailList(process.env.WORLDS_DEPLOYERS),
   // Assigns an owner email to sites that predate owner emails, matched by creator handle.
   ownerBackfill: ownerBackfill(process.env.WORLDS_OWNER_BACKFILL),
+  // Then gives every site still without one `<creator>@<this domain>`.
+  ownerBackfillDomain: ownerBackfillDomain(process.env.WORLDS_OWNER_BACKFILL_DOMAIN),
+  defaultVisibility: defaultVisibility(process.env.WORLDS_DEFAULT_VISIBILITY),
+  // `off`: nothing is ever served to a request without an identity. No open origin, no
+  // `public` visibility, no writer tokens, and gateway mode refuses header-less requests.
+  publicSites: onOff("WORLDS_PUBLIC_SITES", process.env.WORLDS_PUBLIC_SITES),
   // Site names an owner may set to `public`.
   openSites: (process.env.WORLDS_OPEN_SITES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),
   // The open origin: requests for this Host are answered by server/open/ and nothing else.
@@ -170,6 +200,10 @@ if (config.openHost && config.openHost === hostName(config.baseDomain)) {
   throw new Error("WORLDS_OPEN_HOST must differ from WORLDS_BASE_DOMAIN, or the platform would be served as the open origin");
 }
 
+if (!config.publicSites && (config.openHost || config.openSites.length > 0)) {
+  throw new Error("WORLDS_PUBLIC_SITES=off: unset WORLDS_OPEN_HOST and WORLDS_OPEN_SITES, which only serve public sites");
+}
+
 if (!config.openAccessTeam !== !config.openAccessAud) {
   throw new Error("WORLDS_OPEN_ACCESS_TEAM and WORLDS_OPEN_ACCESS_AUD are set together, or not at all");
 }
@@ -178,6 +212,9 @@ if (config.openAccessTeam && !config.openHost) throw new Error("WORLDS_OPEN_ACCE
 if (config.openAccessTeam && !config.dev && config.sessionSecret === DEV_SESSION_SECRET) {
   throw new Error("WORLDS_OPEN_ACCESS_TEAM needs WORLDS_SESSION_SECRET set to a random value (openssl rand -hex 32)");
 }
+
+// The handle bundled sites are deployed under. No person signs in as it.
+export const SEED_CREATOR = "world";
 
 export const SITE_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 

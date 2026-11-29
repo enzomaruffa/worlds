@@ -63,6 +63,9 @@ A reverse proxy must forward WebSocket upgrades (`/api/v1/socket`) for realtime 
 | `WORLDS_OPEN_ACCESS_TEAM` | Cloudflare Access team domain, e.g. `team.cloudflareaccess.com`. With `WORLDS_OPEN_ACCESS_AUD`, turns on optional sign-in for public sites through an Access application on `<WORLDS_OPEN_HOST>/auth/login` only; see `docs/sdk.md` "Signing in on the open origin". Needs `WORLDS_SESSION_SECRET`. |
 | `WORLDS_OPEN_ACCESS_AUD` | that Access application's AUD tag (hex). Set both or neither. |
 | `WORLDS_OWNER_BACKFILL` | `handle:email,…` — at boot, gives sites created by `handle` with no owner email that owner (never replaces one). |
+| `WORLDS_OWNER_BACKFILL_DOMAIN` | an email domain, e.g. `example.com`, for an instance where everyone signs in on one domain. At boot, after `WORLDS_OWNER_BACKFILL`, gives every site still without an owner email `<creator>@<domain>`, when the creator is a plain email local part. Never replaces an owner. |
+| `WORLDS_DEFAULT_VISIBILITY` | `restricted` (default) or `members`: what a newly deployed site starts as. `members` lets the whole sign-in boundary see new sites, for a team install. |
+| `WORLDS_PUBLIC_SITES` | `on` (default) or `off`. `off` means nothing is served to a request without an identity: `public` visibility is refused, writer tokens can't be created, and in gateway mode a request without the proxy's email header gets a 401. Boot fails if `WORLDS_OPEN_HOST` or `WORLDS_OPEN_SITES` is also set. |
 | `WORLDS_SESSION_SECRET` | HMAC key for the session cookie — set a long random value. |
 | `WORLDS_DB` | `postgres` (default) or `sqlite` — one file, no database server to run. |
 | `DATABASE_URL` | Postgres DSN, or the SQLite file path (default `<WORLDS_DATA_DIR>/worlds.sqlite`). |

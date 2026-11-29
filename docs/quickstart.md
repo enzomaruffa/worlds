@@ -54,11 +54,12 @@ Optional `.world.json` at the folder root:
 Every site has a visibility, and it is not a `.world.json` key: a deploy never changes it.
 
 - **`restricted`** — only the owner, its contributors and the emails it is shared with. New
-  sites start here. Everyone else gets the same 404 a site that doesn't exist gets, on the
+  sites start here, unless the instance sets `WORLDS_DEFAULT_VISIBILITY=members`. Everyone else gets the same 404 a site that doesn't exist gets, on the
   page, its uploads, its data, its documents, its sockets and every listing.
 - **`members`** — anyone signed in. Sites created before visibility existed are `members`.
 - **`public`** — like `members` here, and also served to anyone, signed in or not, on the
-  open origin. Only names the operator lists in `WORLDS_OPEN_SITES` can use it.
+  open origin. Only names the operator lists in `WORLDS_OPEN_SITES` can use it, and an
+  instance with `WORLDS_PUBLIC_SITES=off` has none.
 
 The owner changes it with an owner token (`worlds login --token …`):
 

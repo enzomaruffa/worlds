@@ -1,6 +1,7 @@
 import { cp, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { localStore } from "./blobstore";
+import { SEED_CREATOR } from "./config";
 import { dbReady } from "./db";
 import { avatarFor, type Identity } from "./identity";
 import { getSite, upsertSite, publishSiteDoc } from "./sites";
@@ -10,7 +11,7 @@ import { getSite, upsertSite, publishSiteDoc } from "./sites";
 // WORLDS_SEED=0. The universe is a normal Worlds site built on the public SDK.
 const SYSTEM: Identity = {
   email: "system@localhost",
-  handle: "world",
+  handle: SEED_CREATOR,
   name: "Worlds",
   avatar: avatarFor("system@localhost"),
 };

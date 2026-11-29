@@ -50,6 +50,9 @@ export async function handleAdminSites(req: Request, rest: string[]): Promise<Re
     if (typeof to !== "string" || !(VISIBILITIES as readonly string[]).includes(to)) {
       throw new WorldsError("invalid_request", `visibility must be one of ${VISIBILITIES.join(", ")}`);
     }
+    if (to === "public" && !config.publicSites) {
+      throw new WorldsError("forbidden", "public sites are off on this instance (WORLDS_PUBLIC_SITES=off)");
+    }
     if (to === "public" && !config.openSites.includes(name)) {
       throw new WorldsError("forbidden", `"${name}" is not in WORLDS_OPEN_SITES, so it cannot be public`);
     }

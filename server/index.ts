@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { config, LIMITS, SITE_NAME } from "./config";
 import { WorldsError, asWorldsError, json, jsonError } from "./errors";
-import { bearerToken, identityFrom, requireCsrf, type Identity } from "./identity";
+import { bearerToken, gatewayEmail, identityFrom, rememberSnapshot, requireCsrf, type Identity } from "./identity";
 import { authenticate, handleAdminTokens } from "./tokens";
 import { store } from "./blobstore";
 import { initDb, sql, requireDb, onDbReady } from "./db";
@@ -19,7 +19,7 @@ import { universe, universeEntry, creator } from "./universe";
 import { resolveProfile, updateProfile, overlayCreators } from "./profile";
 import { handleMcp } from "./mcp";
 import { handleAssets, startStagingSweep } from "./assets";
-import { handleAuth, sessionFrom, renderTokenSite, snapshotSetCookie } from "./auth";
+import { handleAuth, sessionFrom, snapshotFrom, renderTokenSite, snapshotSetCookie } from "./auth";
 import { seedWorlds } from "./seed";
 import { isContributor } from "./ownership";
 import { websocket, type SocketData } from "./ws";
@@ -97,6 +97,20 @@ function viewerOf(req: Request): Identity | null {
     return null;
   }
 }
+
+// headless screenshot bot: a valid render token → brief snapshot session, then
+// redirect to the clean URL so the captured page (and its API calls) are authed.
+function snapshotRedirect(url: URL): Response | null {
+  const renderSite = renderTokenSite(url.searchParams.get("__render"));
+  if (!renderSite) return null;
+  url.searchParams.delete("__render");
+  return new Response(null, {
+    status: 302,
+    headers: { location: `${url.pathname}${url.search}`, "set-cookie": snapshotSetCookie(renderSite) },
+  });
+}
+
+const readOnlySnapshot = () => jsonError(new WorldsError("forbidden", "screenshot sessions are read-only"));
 
 const EMPTY_LIST = { items: [], next_cursor: null };
 
@@ -433,20 +447,10 @@ const server = Bun.serve<SocketData | OpenSocketData, never>({
         }
         const session = bearer ? null : sessionFrom(req);
         // The screenshot browser runs the deployed site's own JS, so its session can only look.
-        if (session?.snapshot && (unsafe || url.pathname === "/api/v1/socket")) {
-          return jsonError(new WorldsError("forbidden", "screenshot sessions are read-only"));
-        }
+        if (session?.snapshot && (unsafe || url.pathname === "/api/v1/socket")) return readOnlySnapshot();
         if (!health && !bearer && !session) {
-          // headless screenshot bot: a valid render token → brief snapshot session, then
-          // redirect to the clean URL so the captured page (and its API calls) are authed.
-          const renderSite = renderTokenSite(url.searchParams.get("__render"));
-          if (renderSite) {
-            url.searchParams.delete("__render");
-            return new Response(null, {
-              status: 302,
-              headers: { location: `${url.pathname}${url.search}`, "set-cookie": snapshotSetCookie(renderSite) },
-            });
-          }
+          const shot = snapshotRedirect(url);
+          if (shot) return shot;
           if (req.method === "GET" && (req.headers.get("accept") ?? "").includes("text/html")) {
             const base = config.publicOrigin ?? `${url.protocol}//${config.baseDomain}`;
             // Build the return target off the public origin too — behind a tunnel
@@ -455,6 +459,21 @@ const server = Bun.serve<SocketData | OpenSocketData, never>({
             return Response.redirect(`${base}/auth/login?rd=${encodeURIComponent(rd)}`, 302);
           }
           return jsonError(new WorldsError("unauthorized", "sign in required"));
+        }
+      }
+
+      // Gateway mode: a request without the proxy's header reached the server some other way.
+      // The screenshot browser on this machine is the one such caller with a session.
+      if (config.authMode === "gateway" && !config.dev && !health && !bearer && gatewayEmail(req) === null) {
+        const local = isLoopback((srv.requestIP(req)?.address ?? "").replace(/^::ffff:/, ""));
+        const snap = local ? snapshotFrom(req) : null;
+        if (snap) {
+          if (unsafe || url.pathname === "/api/v1/socket") return readOnlySnapshot();
+          rememberSnapshot(req, snap);
+        } else {
+          const shot = local ? snapshotRedirect(url) : null;
+          if (shot) return shot;
+          if (!config.publicSites) return jsonError(new WorldsError("unauthorized", "no verified identity on request"));
         }
       }
 
