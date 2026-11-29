@@ -15,7 +15,15 @@ type Body = Stored["body"] & {
   type?: string;
   arrayBuffer?: () => Promise<ArrayBuffer>;
   slice?: (start: number, end: number) => Blob;
+  presign?: unknown;
+  stream?: () => ReadableStream;
 };
+
+// Response takes an S3 object only bare, and answers with a redirect to a presigned URL
+// the browser may not be able to reach, so its bytes are streamed through instead.
+function sendable(body: Body): BodyInit {
+  return typeof body.presign === "function" ? body.stream!() : (body as BodyInit);
+}
 
 const etagCache = new Map<string, string>();
 
@@ -24,6 +32,7 @@ function weakEtag(st: Stored): string {
 }
 
 export async function etagFor(st: Stored): Promise<string> {
+  if (st.etag) return st.etag;
   const body = st.body as Body;
   if (st.size > STRONG_ETAG_MAX_BYTES || typeof body.arrayBuffer !== "function") return weakEtag(st);
   const key = body.name ? `${body.name}:${st.size}:${st.mtime}` : null;
@@ -100,7 +109,7 @@ export async function serveStored(req: Request, st: Stored, opts: ServeOptions):
     : ims !== null && Math.floor(st.mtime / 1000) * 1000 <= Date.parse(ims);
   if (notModified) return new Response(null, { status: 304, headers });
 
-  const type = opts.contentType ?? (body.type || undefined);
+  const type = opts.contentType ?? (st.type || body.type || undefined);
   if (type) headers["content-type"] = type;
 
   const rangeHeader = req.headers.get("range");
@@ -117,8 +126,8 @@ export async function serveStored(req: Request, st: Stored, opts: ServeOptions):
   if (range) {
     headers["content-range"] = `bytes ${range.start}-${range.end}/${st.size}`;
     headers["content-length"] = String(range.end - range.start + 1);
-    return new Response(head ? null : body.slice!(range.start, range.end + 1), { status: 206, headers });
+    return new Response(head ? null : sendable(body.slice!(range.start, range.end + 1) as Body), { status: 206, headers });
   }
   headers["content-length"] = String(st.size);
-  return new Response(head ? null : (st.body as BodyInit), { headers });
+  return new Response(head ? null : sendable(body), { headers });
 }

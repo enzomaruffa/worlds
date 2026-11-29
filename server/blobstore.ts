@@ -10,6 +10,8 @@ export interface Stored {
   body: Blob | ReadableStream | ReturnType<typeof Bun.file>;
   size: number;
   mtime: number; // epoch ms
+  type?: string;
+  etag?: string;
 }
 
 export interface UploadInfo {
@@ -263,7 +265,7 @@ export class S3BlobStore implements BlobStore {
     const prefix = `sites/${safeRel(site)}/`;
     await this.deletePrefix(prefix);
     for (const { abs, rel } of await this.walk(stagedDir)) {
-      await (await this.client()).file(prefix + rel.split("/").map(encodeURIComponent).join("/").replace(/%2F/g, "/")).write(Bun.file(abs));
+      await (await this.client()).file(prefix + rel).write(Bun.file(abs));
     }
   }
 
@@ -271,7 +273,14 @@ export class S3BlobStore implements BlobStore {
     try {
       const f = (await this.client()).file(key);
       const s = await f.stat();
-      return { body: f, size: s.size, mtime: new Date(s.lastModified ?? Date.now()).getTime() };
+      return {
+        body: f,
+        size: s.size,
+        mtime: new Date(s.lastModified ?? Date.now()).getTime(),
+        // An S3File has no type of its own; this is the one a local file at that path gets.
+        type: Bun.file(key).type,
+        ...(s.etag ? { etag: `"${s.etag.replace(/"/g, "")}"` } : {}),
+      };
     } catch {
       return null;
     }

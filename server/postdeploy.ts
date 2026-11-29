@@ -74,12 +74,15 @@ const CHROME = [
 ].filter((b): b is string => !!b);
 
 async function capture(url: string): Promise<Blob | null> {
-  const out = join(tmpdir(), `world-shot-${crypto.randomUUID()}.png`);
+  const id = crypto.randomUUID();
+  const out = join(tmpdir(), `world-shot-${id}.png`);
+  // Chrome's default profile lives under $HOME, which a read-only container can't write.
+  const profile = join(tmpdir(), `world-chrome-${id}`);
   for (const bin of CHROME) {
     try {
       // Async spawn (NOT spawnSync) — never block the server event loop.
       const proc = Bun.spawn(
-        [bin, "--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars",
+        [bin, "--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", `--user-data-dir=${profile}`,
          "--window-size=1200,800", "--virtual-time-budget=7000", `--screenshot=${out}`, url],
         { stdout: "ignore", stderr: "ignore", timeout: 30000 },
       );
@@ -91,6 +94,7 @@ async function capture(url: string): Promise<Blob | null> {
       // A timed-out or crashed Chrome can still have written a partial PNG, and every
       // capture uses a fresh uuid — cleaning up only on success leaks one file per failure.
       await rm(out, { force: true }).catch(() => {});
+      await rm(profile, { recursive: true, force: true }).catch(() => {});
     }
   }
   return null;

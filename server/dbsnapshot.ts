@@ -46,14 +46,15 @@ export async function restoreSqlite(file: string): Promise<void> {
   }
 }
 
+type Db = { unsafe(text: string): Promise<unknown> };
+
 let timer: ReturnType<typeof setInterval> | null = null;
-let inFlight = false;
+let db: Db | null = null;
+let running: Promise<void> | null = null;
 
 // VACUUM INTO, not a copy of the live file: it writes a consistent database even while
 // the WAL has uncommitted frames, and it compacts on the way out.
-async function snapshot(sql: { unsafe(text: string): Promise<unknown> }, file: string): Promise<void> {
-  if (inFlight) return;
-  inFlight = true;
+async function write(sql: Db): Promise<void> {
   const tmp = join(tmpdir(), `worlds-snap-${crypto.randomUUID()}.sqlite`);
   try {
     const s3 = await client();
@@ -64,24 +65,30 @@ async function snapshot(sql: { unsafe(text: string): Promise<unknown> }, file: s
     console.warn(`db: snapshot to s3 failed (${(e as Error).message})`);
   } finally {
     await rm(tmp, { force: true }).catch(() => {});
-    inFlight = false;
   }
 }
 
-export function startSqliteSnapshots(sql: { unsafe(text: string): Promise<unknown> }, file: string): void {
-  if (!config.s3Bucket || timer) return;
-  timer = setInterval(() => void snapshot(sql, file), config.dbSnapshotSeconds * 1000);
-  timer.unref?.();
+// Callers share a run in flight.
+function snapshot(sql: Db): Promise<void> {
+  return (running ??= write(sql).finally(() => {
+    running = null;
+  }));
+}
 
-  // A rollout is the common case, so make it lossless: snapshot, then exit.
-  let stopping = false;
-  const onStop = async () => {
-    if (stopping) return;
-    stopping = true;
-    if (timer) clearInterval(timer);
-    await snapshot(sql, file);
-    process.exit(0);
-  };
-  process.on("SIGTERM", onStop);
-  process.on("SIGINT", onStop);
+export function startSqliteSnapshots(sql: Db): void {
+  if (!config.s3Bucket || timer) return;
+  db = sql;
+  timer = setInterval(() => void snapshot(sql), config.dbSnapshotSeconds * 1000);
+  timer.unref?.();
+}
+
+// The server's shutdown calls this last, after everything that still writes to the
+// database has flushed. A run already in flight started before those writes, so it
+// is awaited and a fresh one follows.
+export async function finalSnapshot(): Promise<void> {
+  if (!db) return;
+  if (timer) clearInterval(timer);
+  timer = null;
+  await running;
+  await snapshot(db);
 }
