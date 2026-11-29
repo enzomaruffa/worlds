@@ -3,6 +3,7 @@ import { collectionRule, sitePolicies } from "../policies";
 import { COLLECTION, collectionCounts, queryDocs, readDoc } from "../dbquery";
 import { openSite, openSiteUrl } from "./site";
 import { redactDocs } from "./redact";
+import { openIdentity, openReadable, openSessionFrom } from "./auth";
 
 // The read-only API for a public site's own page. The page names itself with
 // `x-worlds-site`; anything else it could name, a `?site=` included, gets the 404.
@@ -16,19 +17,20 @@ export async function serveOpenApi(req: Request, url: URL): Promise<Response | n
   const site = await openSite(req.headers.get("x-worlds-site") ?? "");
   if (!site) return null;
   const p = url.pathname.split("/").filter(Boolean).slice(2);
+  const session = openSessionFrom(req);
 
   if (p.length === 1 && p[0] === "site") return ok({ name: site.name, url: openSiteUrl(site.name), status: site.status });
-  if (p.length === 1 && p[0] === "me") return ok(null);
+  if (p.length === 1 && p[0] === "me") return ok(session && (await openIdentity(session)));
   if (p[0] !== "db" || p.length > 3) return null;
 
   const policies = await sitePolicies(site.name);
   if (p.length === 1) {
-    const items = (await collectionCounts(site.name)).filter((c) => collectionRule(policies, c.name)?.read === "public");
+    const items = (await collectionCounts(site.name)).filter((c) => openReadable(collectionRule(policies, c.name), session));
     return ok({ items, next_cursor: null });
   }
   const collection = p[1]!;
   const rule = collectionRule(policies, collection);
-  if (!COLLECTION.test(collection) || rule?.read !== "public") return null;
+  if (!COLLECTION.test(collection) || !openReadable(rule, session)) return null;
   try {
     if (p.length === 2) {
       const page = await queryDocs(site.name, collection, url.searchParams);

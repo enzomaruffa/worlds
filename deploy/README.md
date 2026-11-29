@@ -60,6 +60,8 @@ A reverse proxy must forward WebSocket upgrades (`/api/v1/socket`) for realtime 
 | `WORLDS_OPEN_HOST` | the open origin's hostname, e.g. `static.example.com`. Requests for it serve only `public` sites at `/sites/<site>/…`, to anyone, with no sign-in; everything else there is a 404. Unset = no open origin. Must differ from `WORLDS_BASE_DOMAIN`. |
 | `WORLDS_OPEN_REDIRECTS` | `old/path=site,…`: on the open origin, `/sites/old/path/…` answers 301 to `/sites/site/…`, for sites that moved from a nested path. |
 | `WORLDS_OPEN_ORIGIN` | the open origin's external URL, e.g. `https://static.example.com` (default `https://<WORLDS_OPEN_HOST>`). |
+| `WORLDS_OPEN_ACCESS_TEAM` | Cloudflare Access team domain, e.g. `team.cloudflareaccess.com`. With `WORLDS_OPEN_ACCESS_AUD`, turns on optional sign-in for public sites through an Access application on `<WORLDS_OPEN_HOST>/auth/login` only; see `docs/sdk.md` "Signing in on the open origin". Needs `WORLDS_SESSION_SECRET`. |
+| `WORLDS_OPEN_ACCESS_AUD` | that Access application's AUD tag (hex). Set both or neither. |
 | `WORLDS_OWNER_BACKFILL` | `handle:email,…` — at boot, gives sites created by `handle` with no owner email that owner (never replaces one). |
 | `WORLDS_SESSION_SECRET` | HMAC key for the session cookie — set a long random value. |
 | `WORLDS_DB` | `postgres` (default) or `sqlite` — one file, no database server to run. |

@@ -2,7 +2,7 @@
 // /worlds.js artifact via `bun run build:sdk`. Frozen surface; see docs/sdk.md + /llms.txt.
 import { WorldsError } from "./error";
 import { call, currentSite, HEADERS } from "./http";
-import { isOpen, openOrigin, openSiteAnswer } from "./origin";
+import { isOpen, openOrigin, openSiteAnswer, originPending } from "./origin";
 import { collection, collections } from "./db";
 import { ai } from "./ai";
 import { uploads } from "./uploads";
@@ -22,8 +22,8 @@ const worlds: any = {
   WorldsError,
   // {name, url} of the site this page is — populated once `worlds.ready` resolves.
   site: { name: null as string | null, url: null as string | null },
-  // null on the open origin, where nobody is signed in.
-  me: async () => ((await openOrigin) ? null : call("GET", "/api/v1/me")),
+  // On the open origin: `{email, handle}` for a visitor who signed in, else null.
+  me: async () => ((await openOrigin) ? call("GET", "/api/v1/me").catch(() => null) : call("GET", "/api/v1/me")),
   db: {
     collection,
     collections: () => collections(),
@@ -60,14 +60,22 @@ worlds.ready = openOrigin
   .then((s: any) => { worlds.site = s; return s; })
   .catch(() => worlds.site);
 
-// Sign in through the platform, then come back to this page.
+// Sign in through the platform, then come back to this page. The open origin only returns
+// to a path on itself.
 worlds.signIn = (): void => {
-  location.assign(`/auth/login?rd=${encodeURIComponent(location.href)}`);
+  if (originPending()) {
+    void openOrigin.then(() => worlds.signIn());
+    return;
+  }
+  const here = new URL(location.href);
+  const back = isOpen() ? `${here.pathname}${here.search}${here.hash}` : location.href;
+  location.assign(`/auth/login?rd=${encodeURIComponent(back)}`);
 };
 
-// End this browser's session.
+// End this browser's session. On the open origin the page then reloads as a visitor.
 worlds.signOut = async (): Promise<void> => {
   await fetch("/auth/logout", { method: "POST", headers: HEADERS }).catch(() => {});
+  if (isOpen() && typeof location.reload === "function") location.reload();
 };
 
 // Drop a "back to Worlds" pill on every site (except home/universe) so no world

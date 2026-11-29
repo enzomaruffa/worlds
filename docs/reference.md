@@ -10,7 +10,7 @@ worlds.WorldsError: typeof WorldsError
 // {name, url} of the site this page is — populated once `worlds.ready` resolves.
 worlds.site.name: string | null
 worlds.site.url: string | null
-// null on the open origin, where nobody is signed in.
+// On the open origin: `{email, handle}` for a visitor who signed in, else null.
 worlds.me: () => Promise<any>
 worlds.db.collection: <T = any>(name: string, otherSite?: string) => Collection<T>
 worlds.db.collections: () => Promise<{ items: { name: string; docs: number; }[]; next_cursor: string | null; }>
@@ -47,9 +47,10 @@ worlds.countdown: (endsAt: number, opts: { onTick: (msLeft: number) => void; onE
 worlds.toast: (text: string, ms?: number) => void
 // Resolve this site's context once; sites can `await worlds.ready`.
 worlds.ready: Promise<any>
-// Sign in through the platform, then come back to this page.
+// Sign in through the platform, then come back to this page. The open origin only returns
+// to a path on itself.
 worlds.signIn: () => void
-// End this browser's session.
+// End this browser's session. On the open origin the page then reloads as a visitor.
 worlds.signOut: () => Promise<void>
 ```
 

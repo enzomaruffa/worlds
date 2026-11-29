@@ -651,7 +651,7 @@ describe("open origin reads", () => {
     expect(warnings.some((a) => a.includes("forbidden"))).toBe(true);
 
     w.signIn();
-    expect(assigned).toEqual([`/auth/login?rd=${encodeURIComponent(`http://${OPEN}/sites/${RPUB}/`)}`]);
+    expect(assigned).toEqual([`/auth/login?rd=${encodeURIComponent(`/sites/${RPUB}/`)}`]);
     expect(beacons).toEqual([]);
     stop();
   });

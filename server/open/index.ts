@@ -1,15 +1,17 @@
 import { WorldsError } from "../errors";
 import { redirectOldPath, serveOpenSdk, serveOpenSite } from "./static";
 import { serveOpenApi } from "./api";
+import { serveOpenAuth } from "./auth";
 import { upgradeOpenSocket, type OpenSocketHost } from "./ws";
 
-// The open origin: a few explicitly public sites, served to anyone. It never reads a
+// The open origin: a few explicitly public sites, served to anyone. The only cookie it
+// reads is its own optional sign-in session (./auth.ts). It never reads a private-origin
 // cookie or an identity header, and must not import anything that does: the import
 // graph from this file is checked by tests/exposure.test.ts.
 
 type Route = (req: Request, url: URL) => Promise<Response | null>;
 
-const ROUTES: Route[] = [serveOpenSdk, redirectOldPath, serveOpenSite, serveOpenApi];
+const ROUTES: Route[] = [serveOpenSdk, redirectOldPath, serveOpenSite, serveOpenApi, serveOpenAuth];
 
 const NOT_FOUND_HEADERS = {
   "content-type": "text/plain; charset=utf-8",
