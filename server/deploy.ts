@@ -1,6 +1,6 @@
 import { mkdir, rm, readdir, lstat } from "node:fs/promises";
 import { join, dirname } from "node:path";
-import { LIMITS, RESERVED_SITES } from "./config";
+import { LIMITS, RESERVED_SITES, SITE_NAME } from "./config";
 import { WorldsError, json } from "./errors";
 import { store } from "./blobstore";
 import { identityFrom, requireCsrf, type Identity } from "./identity";
@@ -11,8 +11,6 @@ import { postDeploy } from "./postdeploy";
 import { parseManifestPolicies } from "./policies";
 import { requireDeployer, requireSiteOwner } from "./ownership";
 import { accessChanged, canView } from "./access";
-
-export const SITE_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
 // Ownership: the first uploader owns a site; only the owner can overwrite it
 // (basic maintainer model). New sites are open to any allowed deployer.

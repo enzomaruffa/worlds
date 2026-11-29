@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { config, LIMITS } from "./config";
 import { WorldsError, json } from "./errors";
 import { store } from "./blobstore";
-import { serveStored } from "./serve";
+import { validAssetPath } from "./sitefiles";
 import { sql, requireDb } from "./db";
 import { NOW } from "./dialect";
 import { requireOwnerToken, type Identity } from "./identity";
@@ -17,7 +17,6 @@ import { getSiteOr404, siteUrl } from "./sites";
 const STAGING = join(config.dataDir, "staging", "assets");
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const UPLOAD_ID = /^au_[0-9a-f]{24}$/;
-const SEGMENT = /^[\w][\w.\- ]*$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const MiB = 1024 * 1024;
 
@@ -34,14 +33,8 @@ interface Session {
 const partFile = (id: string) => join(STAGING, `${id}.part`);
 const metaFile = (id: string) => join(STAGING, `${id}.json`);
 
-function validPath(p: string): boolean {
-  if (!p || p.length > 512 || p.includes("..")) return false;
-  const segments = p.split("/");
-  return segments.length <= 8 && segments.every((s) => SEGMENT.test(s));
-}
-
 function assetPath(raw: unknown): string {
-  if (typeof raw !== "string" || !validPath(raw)) {
+  if (typeof raw !== "string" || !validAssetPath(raw)) {
     throw new WorldsError("invalid_request", "path must be up to 8 segments of [A-Za-z0-9_][A-Za-z0-9_.- ]*, at most 512 chars, with no '..'");
   }
   return raw;
@@ -312,14 +305,6 @@ export function handleAssets(req: Request, rest: string[]): Promise<Response> {
     return deleteSiteAsset(req, rest[0], rest.slice(1));
   }
   throw new WorldsError("not_found", `no such endpoint: ${m} ${new URL(req.url).pathname}`);
-}
-
-// Served only when the bundle has no file at `path`; the caller picks the cache policy.
-export async function serveAsset(req: Request, site: string, path: string, cacheControl: string): Promise<Response | null> {
-  const rel = path.replace(/^\/+/, "");
-  if (!validPath(rel)) return null;
-  const st = await store.readAsset(site, rel);
-  return st ? serveStored(req, st, { cacheControl }) : null;
 }
 
 export async function discardSiteUploads(site: string): Promise<void> {
