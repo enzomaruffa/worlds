@@ -4,7 +4,7 @@ import { WorldsError, asWorldsError, json, jsonError } from "./errors";
 import { identityFrom, requireCsrf } from "./identity";
 import { store } from "./blobstore";
 import { initDb, sql, requireDb, onDbReady } from "./db";
-import { handleDeploy, handleDeployFolder } from "./deploy";
+import { handleDeploy, handleDeployFolder, SITE_NAME } from "./deploy";
 import { handleDeleteSite } from "./remove";
 import { serveSite, siteNotFound } from "./staticsite";
 import { getSiteOr404, listSites, publicSite, siteUrl, bumpVisit, getSite, CATEGORIES } from "./sites";
@@ -21,6 +21,7 @@ import { handleAuth, sessionFrom, validRenderToken, snapshotSetCookie } from "./
 import { seedWorlds } from "./seed";
 import { websocket, type SocketData } from "./ws";
 import { timestampKeysetBefore } from "./dialect";
+import { bareHost, foreignOrigin, isLoopback } from "./origin";
 
 await store.init();
 // Registered before initDb so an install that boots ahead of postgres still gets its
@@ -50,23 +51,33 @@ function serveBundled(dir: string, pathname: string): Promise<Response | null> {
   return f.exists().then((ok) => (ok ? new Response(f, { headers: { "cache-control": "no-cache" } }) : null));
 }
 
+const BASE_HOST = bareHost(config.baseDomain);
+
 // Host → site. "worlds.localhost" itself is the homepage (pseudo-site "home").
 function siteFromHost(host: string): string {
-  const bare = host.split(":")[0]!;
-  if (bare === config.baseDomain.split(":")[0]) return "home";
-  const suffix = `.${config.baseDomain.split(":")[0]}`;
+  const bare = bareHost(host);
+  if (bare === BASE_HOST) return "home";
+  const suffix = `.${BASE_HOST}`;
   if (bare.endsWith(suffix)) return bare.slice(0, -suffix.length);
   return config.forwardSite || "home"; // unknown hosts (e.g. a tunnel) → forwarded site, else homepage
+}
+
+// Google mode answers only for its own hosts. Loopback stays open for callers on the
+// same machine (the screenshot browser); a forwarded site is an explicit opt-in to any host.
+function knownHost(host: string): boolean {
+  const bare = bareHost(host);
+  if (bare === BASE_HOST || isLoopback(bare) || config.forwardSite) return true;
+  return config.routing === "subdomain" && bare.endsWith(`.${BASE_HOST}`);
 }
 
 // The calling site for an API/socket request. Subdomain mode: from Host. Path mode:
 // all sites share the apex origin, so the SDK declares its site via the
 // `x-worlds-site` header (fetch) or `?site` (socket); static /app/<site>/ is routed by path.
 function siteFromRequest(req: Request, url: URL): string {
-  if (config.routing === "path") {
-    return req.headers.get("x-worlds-site") || url.searchParams.get("site") || "home";
-  }
-  return siteFromHost(req.headers.get("host") ?? "");
+  const site = config.routing === "path"
+    ? req.headers.get("x-worlds-site") || url.searchParams.get("site") || "home"
+    : siteFromHost(req.headers.get("host") ?? "");
+  return SITE_NAME.test(site) ? site : "home";
 }
 
 function loader(file: string, immutable: boolean): Promise<Response | null> {
@@ -352,7 +363,31 @@ const server = Bun.serve<SocketData, never>({
   async fetch(req, srv) {
     const url = new URL(req.url);
     const site = siteFromRequest(req, url);
+    // Pages never take their site from the client: in path mode only /app/<site>/ serves one.
+    const pageSite = config.routing === "path" ? "home" : site;
     try {
+      const health = url.pathname === "/healthz" || url.pathname === "/readyz";
+      if (config.authMode === "google" && !config.dev && !health && !knownHost(req.headers.get("host") ?? url.host)) {
+        return new Response("not found", { status: 404 });
+      }
+
+      // Every site page is same-site with this server, so SameSite=Lax cookies ride along
+      // on its cross-origin POSTs and socket upgrades. The Origin is what tells them apart.
+      const unsafe = req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS";
+      const isMcp = url.pathname === "/mcp";
+      const guarded = url.pathname === "/api/v1/socket" ||
+        (unsafe && (isMcp || url.pathname.startsWith("/api/") || url.pathname.startsWith("/auth/")));
+      if (guarded && foreignOrigin(req)) {
+        return jsonError(new WorldsError("forbidden", "cross-origin request refused"));
+      }
+      // A JSON body forces a CORS preflight; text/plain would not.
+      if (unsafe && isMcp && (req.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase() !== "application/json") {
+        return Response.json(
+          { jsonrpc: "2.0", id: null, error: { code: -32600, message: "expected content-type: application/json" } },
+          { status: 415 },
+        );
+      }
+
       // Built-in sign-in routes (google mode).
       if (url.pathname.startsWith("/auth/")) return await handleAuth(req, url.pathname);
 
@@ -360,8 +395,7 @@ const server = Bun.serve<SocketData, never>({
       // navigations bounce to Google sign-in (on the base origin, so the cookie
       // is base-domain-scoped and covers every world); other requests get 401.
       if (config.authMode === "google" && !config.dev) {
-        const exempt = url.pathname === "/healthz" || url.pathname === "/readyz";
-        if (!exempt && !sessionFrom(req)) {
+        if (!health && !sessionFrom(req)) {
           // headless screenshot bot: a valid render token → brief snapshot session, then
           // redirect to the clean URL so the captured page (and its API calls) are authed.
           if (validRenderToken(url.searchParams.get("__render"))) {
@@ -396,7 +430,7 @@ const server = Bun.serve<SocketData, never>({
       if (url.pathname === "/mcp") return await handleMcp(req);
       if (url.pathname.startsWith("/api/")) return await api(req, url, site);
 
-      if (url.pathname === "/healthz" || url.pathname === "/readyz") return new Response("ok");
+      if (health) return new Response("ok");
       // A default favicon for every site (sites rarely ship one) — keeps the
       // browser console clean instead of a 404 per page load.
       if (url.pathname === "/favicon.ico" || url.pathname === "/favicon.svg") {
@@ -404,8 +438,8 @@ const server = Bun.serve<SocketData, never>({
           headers: { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400" },
         });
       }
-      if (url.pathname === "/worlds.js") return (await loader("worlds.js", false)) ?? siteNotFound(site);
-      if (url.pathname === "/v1/worlds.js") return (await loader("worlds.js", true)) ?? siteNotFound(site);
+      if (url.pathname === "/worlds.js") return (await loader("worlds.js", false)) ?? siteNotFound(pageSite);
+      if (url.pathname === "/v1/worlds.js") return (await loader("worlds.js", true)) ?? siteNotFound(pageSite);
       if (url.pathname === "/llms.txt") return llmsTxt(false);
       if (url.pathname === "/llms-full.txt") return llmsTxt(true);
 
@@ -418,13 +452,14 @@ const server = Bun.serve<SocketData, never>({
       // read client-side from the path; the page calls GET /api/v1/creators/<h>.
       // (This is the "/@<handle>" URL the homepage profile dialog promises.)
       if (url.pathname.startsWith("/@")) {
-        return (await serveBundled(HOMEPAGE_DIR, "/profile.html")) ?? siteNotFound(site);
+        return (await serveBundled(HOMEPAGE_DIR, "/profile.html")) ?? siteNotFound(pageSite);
       }
 
       // Path-routing mode: /app/<site>/… serves that site off the apex origin
       // (no wildcard DNS/cert). Sites must use relative asset paths.
       if (config.routing === "path" && url.pathname.startsWith("/app/")) {
         const [, , appSite, ...rest] = url.pathname.split("/");
+        if (appSite && !SITE_NAME.test(appSite)) return siteNotFound(appSite);
         if (appSite) {
           // relative Location so it inherits the client's scheme (https), not the
           // plain-http the server sees behind a tunnel.
@@ -437,11 +472,11 @@ const server = Bun.serve<SocketData, never>({
       }
 
       // the `hello` host — the bundled tutorial (a reserved name, not a deployable site).
-      if (site === "hello") return (await serveBundled(TUTORIAL_DIR, url.pathname)) ?? siteNotFound("hello");
+      if (pageSite === "hello") return (await serveBundled(TUTORIAL_DIR, url.pathname)) ?? siteNotFound("hello");
       // the `docs` host — the bundled interactive docs (reserved, like `hello`).
-      if (site === "docs") return (await serveBundled(DOCSITE_DIR, url.pathname)) ?? siteNotFound("docs");
+      if (pageSite === "docs") return (await serveBundled(DOCSITE_DIR, url.pathname)) ?? siteNotFound("docs");
 
-      if (site === "home") {
+      if (pageSite === "home") {
         if (url.pathname === "/docs" || url.pathname === "/docs/") {
           // The interactive docs are their own site; the raw markdown stays at /docs/<page>.md.
           const target = config.routing === "path" ? "/app/docs/" : siteUrl("docs");
@@ -465,8 +500,8 @@ const server = Bun.serve<SocketData, never>({
         return siteNotFound("home");
       }
 
-      const res = await serveSite(req, site, url.pathname);
-      return res ?? siteNotFound(site);
+      const res = await serveSite(req, pageSite, url.pathname);
+      return res ?? siteNotFound(pageSite);
     } catch (e) {
       return jsonError(asWorldsError(e));
     }
