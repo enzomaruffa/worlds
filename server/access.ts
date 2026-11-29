@@ -1,5 +1,5 @@
 import { sql, dbReady } from "./db";
-import { RESERVED_SITES } from "./config";
+import { RESERVED_SITES, SITE_NAME } from "./config";
 import { WorldsError } from "./errors";
 import { SNAPSHOT_EMAIL } from "./auth";
 import { jsonArrayHas } from "./dialect";
@@ -7,6 +7,7 @@ import type { Identity } from "./identity";
 
 // Who may see a site. Every surface that names, serves, lists or streams a site asks
 // canView, and a site someone cannot view answers like a site that does not exist.
+// A name with no deployed site is viewable by no one until its owner deploys it.
 //
 //   members     anyone signed in
 //   restricted  the owner, the contributors, and the emails it is shared with
@@ -21,40 +22,49 @@ interface Access {
 }
 
 const CACHE_MS = 5_000;
-const cache = new Map<string, { at: number; access: Access | null }>();
+const cache = new Map<string, { at: number; access: Promise<Access | null> }>();
 
 function parseList(raw: unknown): string[] {
   const v = typeof raw === "string" ? JSON.parse(raw) : raw;
   return Array.isArray(v) ? (v as string[]) : [];
 }
 
-async function accessOf(site: string): Promise<Access | null> {
+async function loadAccess(site: string): Promise<Access | null> {
+  const [row] = await sql`SELECT visibility, owner_email, contributor_emails FROM sites WHERE name = ${site}`;
+  if (!row) return null;
+  const emails = new Set(parseList(row.contributor_emails));
+  if (row.owner_email) emails.add(row.owner_email as string);
+  if (row.visibility === "restricted") {
+    for (const s of await sql`SELECT email FROM site_shares WHERE site = ${site}`) emails.add(s.email as string);
+  }
+  return { visibility: row.visibility as Visibility, emails };
+}
+
+// Callers share the read in flight, so checks started in order finish in order: a
+// socket's frames each wait on one and must not overtake each other.
+function accessOf(site: string): Promise<Access | null> {
   const hit = cache.get(site);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.access;
-  const [row] = await sql`SELECT visibility, owner_email, contributor_emails FROM sites WHERE name = ${site}`;
-  let access: Access | null = null;
-  if (row) {
-    const emails = new Set(parseList(row.contributor_emails));
-    if (row.owner_email) emails.add(row.owner_email as string);
-    if (row.visibility === "restricted") {
-      for (const s of await sql`SELECT email FROM site_shares WHERE site = ${site}`) emails.add(s.email as string);
-    }
-    access = { visibility: row.visibility as Visibility, emails };
-  }
-  cache.set(site, { at: Date.now(), access });
-  return access;
+  const entry = { at: Date.now(), access: loadAccess(site) };
+  cache.set(site, entry);
+  entry.access.catch(() => {
+    if (cache.get(site) === entry) cache.delete(site);
+  });
+  return entry.access;
 }
 
 const isSnapshot = (who: Identity): boolean => who.email.toLowerCase() === SNAPSHOT_EMAIL;
 
 // `who` is null for a request that carries no identity at all, which only gateway mode lets through.
 export async function canView(who: Identity | null, site: string): Promise<boolean> {
+  if (!SITE_NAME.test(site)) return false;
   // The screenshot browser runs the captured site's own JS: that site, plus the platform registry.
   if (who && isSnapshot(who)) return site === who.snapshot || site === "home";
   if (RESERVED_SITES.has(site)) return true;
   if (!dbReady()) return false;
   const access = await accessOf(site);
-  if (!access || access.visibility !== "restricted") return true;
+  if (!access) return false;
+  if (access.visibility !== "restricted") return true;
   return !!who && access.emails.has(who.email.toLowerCase());
 }
 

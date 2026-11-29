@@ -198,10 +198,19 @@ describe("assets", () => {
       expect((await api("DELETE", `/api/v1/assets/${SITE}/game/build.bin`, headers)).status).toBe(expected);
       expect((await api("GET", `/api/v1/assets/${SITE}`, headers)).status).toBe(expected);
     }
-    expect((await api("POST", `/api/v1/assets/${SITE}`, bearer(other), body)).status).toBe(403);
     expect((await patch(s.upload_id, 0, bytes, bearer(other))).status).toBe(403);
-    expect((await api("DELETE", `/api/v1/assets/${SITE}/game/build.bin`, bearer(other))).status).toBe(403);
-    expect((await api("GET", `/api/v1/assets/${SITE}`, bearer(other))).status).toBe(403);
+    const asOther = async () => [
+      (await api("POST", `/api/v1/assets/${SITE}`, bearer(other), body)).status,
+      (await api("DELETE", `/api/v1/assets/${SITE}/game/build.bin`, bearer(other))).status,
+      (await api("GET", `/api/v1/assets/${SITE}`, bearer(other))).status,
+    ];
+    const visibility = async (v: string) =>
+      expect((await api("PUT", `/api/v1/admin/sites/${SITE}/visibility`, bearer(owner), { visibility: v })).status).toBe(200);
+    // Another owner can't see a restricted site, so it gets the missing-site answer.
+    expect(await asOther()).toEqual([404, 404, 404]);
+    await visibility("members");
+    expect(await asOther()).toEqual([403, 403, 403]);
+    await visibility("restricted");
     expect((await page("/game/build.bin")).status).toBe(200);
   });
 

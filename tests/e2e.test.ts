@@ -1946,6 +1946,13 @@ describe("connectors", () => {
       try { if ((await fetch(`${CB}/healthz`)).ok) break; } catch { /* booting */ }
       await Bun.sleep(100);
     }
+    for (const site of [GRANTED, UNGRANTED]) {
+      const form = new FormData();
+      form.set("site", site);
+      form.set("bundle", await bundle({ "index.html": `<h1>${site}</h1>` }), "bundle.tgz");
+      const res = await fetch(`${CB}/api/v1/deploy`, { method: "POST", headers: { host: "home.worlds.localhost", "x-worlds-csrf": "1" }, body: form });
+      if (res.status !== 200) throw new Error(`deploy failed: ${res.status} ${await res.text()}`);
+    }
   });
   afterAll(async () => { cproc?.kill(); stub?.stop(true); await rm(cdir, { recursive: true, force: true }); });
 

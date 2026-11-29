@@ -149,15 +149,19 @@ export async function setScreenshot(name: string, url: string): Promise<void> {
 export async function publishSiteDoc(site: string, created: boolean): Promise<void> {
   if (!dbReady()) return;
   const s = await getSite(site);
-  if (!s || s.visibility === "restricted") return;
+  if (!s) return;
   const doc = publicSite(s);
-  await sql.unsafe(
+  // Visibility is checked in the write itself, so a flip to restricted that lands after
+  // the read above cannot leave the site in the registry.
+  const written = await sql.unsafe(
     `INSERT INTO documents (site, collection, id, data, created_by)
-     VALUES ('home', 'sites', $1, ${jsonArg("$2")}, 'world')
-     ON CONFLICT (site, collection, id) DO UPDATE SET data = ${jsonArg("$2")}, updated_at = ${NOW}`,
-    [`site_${site}`, jsonParam(doc)],
+     SELECT 'home', 'sites', $1, ${jsonArg("$2")}, 'world'
+     WHERE EXISTS (SELECT 1 FROM sites WHERE name = $3 AND visibility <> 'restricted')
+     ON CONFLICT (site, collection, id) DO UPDATE SET data = ${jsonArg("$2")}, updated_at = ${NOW}
+     RETURNING id`,
+    [`site_${site}`, jsonParam(doc), site],
   );
-  await emitChange("home", "sites", created ? "create" : "update", doc);
+  if (written.length) await emitChange("home", "sites", created ? "create" : "update", doc);
 }
 
 // Takes a site out of the registry, along with the change-feed history that described it.

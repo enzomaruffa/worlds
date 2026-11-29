@@ -53,7 +53,7 @@ function project(vec: number[]): [number, number, number] {
 async function computeEmbedPos(site: string): Promise<void> {
   if (!config.geminiKey) return;
   const s = await getSite(site);
-  if (!s) return;
+  if (!s || s.visibility === "restricted") return;
   const vec = await embedText(`${s.name}. ${s.category}. ${s.description}`.trim());
   if (vec.length < 3) return;
   await setEmbedPos(site, project(vec));
@@ -128,7 +128,7 @@ async function makeThumbnail(site: string, mode: string): Promise<void> {
 // sits in a 16:9 tile next to real screenshots, so it should read as a poster, not a UI.
 async function generateCard(site: string): Promise<Blob | null> {
   const s = await getSite(site);
-  if (!s) return null;
+  if (!s || s.visibility === "restricted") return null;
   const about = [s.description, s.tags?.length ? `tags: ${s.tags.join(", ")}` : ""].filter(Boolean).join(". ");
   return generateImage(
     `A 16:9 poster-style illustration for an internal web app called "${s.name}" (category: ${s.category}). ${about || "No description."} ` +
