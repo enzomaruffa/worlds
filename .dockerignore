@@ -10,3 +10,6 @@ tests
 examples
 *.jpeg
 *.png
+pgdata
+.env*
+!.env.example
