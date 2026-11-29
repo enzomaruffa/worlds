@@ -48,8 +48,8 @@ The 30-second version:
 
 ### What Worlds is NOT for
 
-External/public audiences, secrets (a site is owned by whoever deployed it first, but every
-signed-in person can read and write any site's `worlds.db` data), heavy/long compute,
+External/public audiences, secrets (a site is owned by whoever deployed it first, but everyone
+who can view a site can read and write its `worlds.db` data), heavy/long compute,
 scheduled jobs, public webhooks. Point those at a real backend.
 
 ---

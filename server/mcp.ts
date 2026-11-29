@@ -3,9 +3,11 @@ import { WorldsError, asWorldsError } from "./errors";
 import { identityFrom, type Identity } from "./identity";
 import { deployFileMap } from "./deploy";
 import { deleteSite } from "./remove";
-import { listSites, getSiteOr404, publicSite } from "./sites";
+import { listSites, getViewableSiteOr404, publicSite } from "./sites";
 import { universeEntry } from "./universe";
 import * as dbapi from "./dbapi";
+import { ownerEmail } from "./ownership";
+import { readableSite } from "./access";
 
 // Minimal MCP server (JSON-RPC 2.0 over HTTP, "streamable HTTP" non-SSE variant).
 // No SDK/deps — the surface is small and the wire format is stable. Tools are the
@@ -59,8 +61,9 @@ const TOOLS: Record<string, Tool> = {
       q: { type: "string" },
       limit: { type: "number" },
     }),
-    async run(args) {
+    async run(args, who) {
       const sites = await listSites({
+        viewer: who,
         creator: typeof args.creator === "string" ? args.creator : undefined,
         search: typeof args.q === "string" ? args.q : undefined,
         limit: Math.min(Number(args.limit ?? 50), 100),
@@ -71,15 +74,15 @@ const TOOLS: Record<string, Tool> = {
   get_site: {
     description: "Get one site's metadata and universe layout by name.",
     inputSchema: obj({ name: { type: "string" } }, ["name"]),
-    async run(args) {
-      return universeEntry(await getSiteOr404(String(args.name ?? "")));
+    async run(args, who) {
+      return universeEntry(await getViewableSiteOr404(who, String(args.name ?? "")));
     },
   },
   my_sites: {
     description: "List the sites you (the calling identity) created or contributed to.",
     inputSchema: obj({}),
     async run(_args, who) {
-      const sites = await listSites({ creator: who.handle, limit: 100 });
+      const sites = await listSites({ viewer: who, member: ownerEmail(who), limit: 100 });
       return { items: sites.map(publicSite) };
     },
   },
@@ -107,7 +110,7 @@ const TOOLS: Record<string, Tool> = {
       if (args.filter) params.set("filter", JSON.stringify(args.filter));
       if (typeof args.sort === "string") params.set("sort", args.sort);
       params.set("limit", String(Math.min(Number(args.limit ?? 50), 100)));
-      const site = typeof args.site === "string" && args.site ? args.site : "home";
+      const site = await readableSite(who, typeof args.site === "string" && args.site ? args.site : "home");
       const res = await dbapi.listDocs(site, String(args.collection ?? ""), params, who);
       return res.json();
     },

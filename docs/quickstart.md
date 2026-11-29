@@ -49,6 +49,30 @@ Optional `.world.json` at the folder root:
   picture, live the moment the deploy lands. `screenshot` falls back to `ai` on an instance with
   no browser, so you get a picture either way.
 
+### Who can see a site
+
+Every site has a visibility, and it is not a `.world.json` key: a deploy never changes it.
+
+- **`restricted`** — only the owner, its contributors and the emails it is shared with. New
+  sites start here. Everyone else gets the same 404 a site that doesn't exist gets, on the
+  page, its uploads, its data, its documents, its sockets and every listing.
+- **`members`** — anyone signed in. Sites created before visibility existed are `members`.
+- **`public`** — like `members` for now. Only names the operator lists in `WORLDS_OPEN_SITES`
+  can use it.
+
+The owner changes it with an owner token (`worlds login --token …`):
+
+```sh
+worlds visibility my-site            # print the mode and who it's shared with
+worlds visibility my-site members
+worlds share my-site add bob@example.com
+worlds share my-site rm bob@example.com
+```
+
+The same calls are `GET /api/v1/admin/sites/<site>/access`, `PUT …/visibility`
+`{"visibility":"members"}`, `POST …/shares` `{"email":"…"}` and `DELETE …/shares/<email>`.
+Taking someone's access away closes their open sockets on the site.
+
 ### Document schemas (`.world.json` → `docs`)
 
 A `worlds.doc` document is a Yjs tree the server never interprets, so by default any

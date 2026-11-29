@@ -88,6 +88,14 @@ async function migratePostgres(): Promise<void> {
   await sql`ALTER TABLE sites ADD COLUMN IF NOT EXISTS thumbnail text NOT NULL DEFAULT 'screenshot'`;
   await sql`ALTER TABLE sites ADD COLUMN IF NOT EXISTS owner_email text`;
   await sql`ALTER TABLE sites ADD COLUMN IF NOT EXISTS contributor_emails jsonb NOT NULL DEFAULT '[]'`;
+  await sql`ALTER TABLE sites ADD COLUMN IF NOT EXISTS visibility text NOT NULL DEFAULT 'members'`;
+  await sql`
+    CREATE TABLE IF NOT EXISTS site_shares (
+      site       text NOT NULL,
+      email      text NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (site, email)
+    )`;
   await sql`
     CREATE TABLE IF NOT EXISTS deploys (
       deploy_id  text PRIMARY KEY,
@@ -233,6 +241,14 @@ async function migrateSqlite(): Promise<void> {
   await addSqliteColumn("sites", "thumbnail", "TEXT NOT NULL DEFAULT 'screenshot'");
   await addSqliteColumn("sites", "owner_email", "TEXT");
   await addSqliteColumn("sites", "contributor_emails", "TEXT NOT NULL DEFAULT '[]'");
+  await addSqliteColumn("sites", "visibility", "TEXT NOT NULL DEFAULT 'members'");
+  await sql.unsafe(`
+    CREATE TABLE IF NOT EXISTS site_shares (
+      site       TEXT NOT NULL,
+      email      TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (${NOW}),
+      PRIMARY KEY (site, email)
+    )`);
   await sql.unsafe(`
     CREATE TABLE IF NOT EXISTS deploys (
       deploy_id TEXT PRIMARY KEY,

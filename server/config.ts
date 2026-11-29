@@ -65,6 +65,8 @@ export const config = {
   deployers: emailList(process.env.WORLDS_DEPLOYERS),
   // Assigns an owner email to sites that predate owner emails, matched by creator handle.
   ownerBackfill: ownerBackfill(process.env.WORLDS_OWNER_BACKFILL),
+  // Site names an owner may set to `public`.
+  openSites: (process.env.WORLDS_OPEN_SITES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),
   // HMAC key for the session cookie — MUST be set to a random value in production.
   // `||` so a present-but-empty var takes the dev value and trips the guard below.
   sessionSecret: process.env.WORLDS_SESSION_SECRET || DEV_SESSION_SECRET,

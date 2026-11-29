@@ -56,6 +56,7 @@ A reverse proxy must forward WebSocket upgrades (`/api/v1/socket`) for realtime 
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuth client (google mode). |
 | `WORLDS_ALLOWED_DOMAINS` / `WORLDS_ALLOWED_EMAILS` | comma-separated allowlist; empty = any Google account. |
 | `WORLDS_DEPLOYERS` | comma-separated emails allowed to deploy or delete sites; empty = anyone signed in. |
+| `WORLDS_OPEN_SITES` | comma-separated site names whose owner may set them `public`. New sites start `restricted` (owner, contributors and shares only); see `docs/quickstart.md` "Who can see a site". |
 | `WORLDS_OWNER_BACKFILL` | `handle:email,…` — at boot, gives sites created by `handle` with no owner email that owner (never replaces one). |
 | `WORLDS_SESSION_SECRET` | HMAC key for the session cookie — set a long random value. |
 | `WORLDS_DB` | `postgres` (default) or `sqlite` — one file, no database server to run. |

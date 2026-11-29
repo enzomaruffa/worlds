@@ -20,6 +20,7 @@ const S1 = `t1-${RUN}`;
 const S2 = `t2-${RUN}`;
 let proc: ReturnType<typeof Bun.spawn>;
 let dataDir: string;
+let devOwnerToken: string;
 
 function req(method: string, path: string, opts: { body?: unknown; form?: FormData; site?: string; headers?: Record<string, string> } = {}) {
   const headers: Record<string, string> = {
@@ -59,6 +60,16 @@ async function deploy(site: string, files: Record<string, string> = { "index.htm
   return req("POST", "/api/v1/deploy", { form, site: "home" });
 }
 
+// New sites start restricted; tests that read one as another signed-in user open it first.
+async function toMembers(site: string) {
+  const res = await fetch(`${BASE}/api/v1/admin/sites/${site}/visibility`, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${devOwnerToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ visibility: "members" }),
+  });
+  if (res.status !== 200) throw new Error(`visibility failed: ${res.status} ${await res.text()}`);
+}
+
 beforeAll(async () => {
   dataDir = await mkdtemp(join(tmpdir(), "world-data-"));
   proc = Bun.spawn(["bun", "server/index.ts"], {
@@ -67,13 +78,20 @@ beforeAll(async () => {
     stdout: "pipe",
     stderr: "pipe",
   });
-  for (let i = 0; i < 50; i++) {
+  let up = false;
+  for (let i = 0; i < 50 && !up; i++) {
     try {
-      if ((await fetch(`${BASE}/healthz`)).ok) return;
+      up = (await fetch(`${BASE}/healthz`)).ok;
     } catch { /* booting */ }
-    await Bun.sleep(100);
+    if (!up) await Bun.sleep(100);
   }
-  throw new Error("server did not boot");
+  if (!up) throw new Error("server did not boot");
+  const minted = Bun.spawnSync(["bun", "server/admin.ts", "token", "create-owner", "--email", "dev@localhost", "--label", "e2e"], {
+    cwd: new URL("..", import.meta.url).pathname,
+    env: { ...process.env, WORLDS_DATA_DIR: dataDir, WORLDS_DEV: "1" },
+  });
+  devOwnerToken = minted.stdout.toString().split("\n").find((l) => l.startsWith("wt_"))!;
+  if (!devOwnerToken) throw new Error(`create-owner failed: ${minted.stderr.toString()}`);
 });
 
 afterAll(async () => {
@@ -87,6 +105,7 @@ describe("hosting", () => {
     expect(res.status).toBe(200);
     const out = await res.json();
     expect(out.site).toBe(S1);
+    await toMembers(S1);
     expect(out.deploy_id).toStartWith("dp_");
 
     const page = await req("GET", "/", { site: S1 });
@@ -223,6 +242,7 @@ describe("hosting", () => {
   test("the owner can delete a site — files, uploads, data and the registry entry go, the name is free again", async () => {
     const site = `${S1}-gone`;
     expect((await deploy(site, { "index.html": "<h1>gone</h1>" })).status).toBe(200);
+    await toMembers(site);
     expect((await req("POST", "/api/v1/db/things", { body: { a: 1 }, site })).status).toBe(200);
     const up = new FormData();
     up.set("file", new Blob(["x"]), "x.txt");
@@ -506,6 +526,8 @@ describe("collection rules", () => {
   beforeAll(async () => {
     expect((await deploy(SR, { "index.html": "<h1>rules</h1>", ".world.json": JSON.stringify(manifest) })).status).toBe(200);
     expect((await deploy(SU, { "index.html": "<h1>up</h1>", ".world.json": JSON.stringify({ uploads: { write: "owner" } }) })).status).toBe(200);
+    await toMembers(SR);
+    await toMembers(SU);
   });
 
   test("a bad rule fails the deploy and names the key", async () => {
@@ -1449,7 +1471,7 @@ describe("security (google + path routing, the prod shape)", () => {
   });
 
   test("the screenshot render token still yields a snapshot session, only under its own cookie", async () => {
-    const render = sealAs(SECRET, "render", { render: true, exp: exp() });
+    const render = sealAs(SECRET, "render", { render: true, site: SITE, exp: exp() });
     const hop = await fetch(`${SB}/app/${SITE}/?__render=${render}`, { redirect: "manual" }); // Host: localhost, like the worker
     expect(hop.status).toBe(302);
     const set = hop.headers.get("set-cookie")!;
@@ -2124,6 +2146,7 @@ describe("ownership by email (own server, restarted with owner env)", () => {
 
   test("the full email owns a site: the same handle on another domain can't redeploy or delete it", async () => {
     expect((await tarball(SITE, OWNER)).status).toBe(200);
+    await rawSql("UPDATE sites SET visibility = 'members' WHERE name = $1", [SITE]);
 
     const hijack = await tarball(SITE, SAME_HANDLE);
     expect(hijack.status).toBe(403);
@@ -2275,6 +2298,7 @@ describe("api tokens (google mode)", () => {
     owner = mintOwner(OWNER);
     const theirs = await deployAs(FOREIGN, { cookie: cookie(OTHER) });
     if (theirs.status !== 200) throw new Error(`deploy failed: ${theirs.status} ${await theirs.text()}`);
+    await rawSql("UPDATE sites SET visibility = 'members' WHERE name = $1", [FOREIGN]);
   });
   afterAll(async () => { tproc?.kill(); await rm(tdir, { recursive: true, force: true }); });
 

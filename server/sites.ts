@@ -2,9 +2,10 @@ import { sql, requireDb, dbReady, emitChange } from "./db";
 import type { Identity } from "./identity";
 import { config } from "./config";
 import { WorldsError } from "./errors";
-import { asText, ILIKE, jsonArg, jsonArrayAppend, jsonArrayHas, jsonParam, NOW } from "./dialect";
+import { asText, ILIKE, jsonArg, jsonArrayAppend, jsonArrayHas, jsonParam, jsonPath, jsonText, NOW } from "./dialect";
 import { invalidatePolicies, NO_POLICIES, type SitePolicies } from "./policies";
 import { ownerEmail } from "./ownership";
+import { requireView, viewableSql, viewerParam, type Visibility } from "./access";
 
 export interface SiteRow {
   name: string;
@@ -13,6 +14,7 @@ export interface SiteRow {
   contributors: string[];
   owner_email: string | null;
   contributor_emails: string[];
+  visibility: Visibility;
   spa_fallback: boolean;
   status: string;
   category: string;
@@ -143,10 +145,11 @@ export async function setScreenshot(name: string, url: string): Promise<void> {
 
 // "sites" is a real, world-readable collection in home — platform-written. Upsert
 // the site's doc and emit a change so the universe pops/refines the planet live.
+// A restricted site is never in it.
 export async function publishSiteDoc(site: string, created: boolean): Promise<void> {
   if (!dbReady()) return;
   const s = await getSite(site);
-  if (!s) return;
+  if (!s || s.visibility === "restricted") return;
   const doc = publicSite(s);
   await sql.unsafe(
     `INSERT INTO documents (site, collection, id, data, created_by)
@@ -157,7 +160,24 @@ export async function publishSiteDoc(site: string, created: boolean): Promise<vo
   await emitChange("home", "sites", created ? "create" : "update", doc);
 }
 
-export async function upsertSite(name: string, who: Identity, meta: SiteMeta): Promise<{ created: boolean }> {
+// Takes a site out of the registry, along with the change-feed history that described it.
+// The delete event names the site, which every member could already see in the registry.
+export async function unpublishSiteDoc(site: string): Promise<void> {
+  const id = `site_${site}`;
+  const rows = await sql`DELETE FROM documents WHERE site = 'home' AND collection = 'sites' AND id = ${id} RETURNING id`;
+  await sql.unsafe(
+    `DELETE FROM events WHERE site = 'home' AND collection = 'sites' AND ${jsonText("doc", "$1")} = $2`,
+    [jsonPath("name"), site],
+  );
+  if (rows.length) await emitChange("home", "sites", "delete", { id, name: site });
+}
+
+export async function upsertSite(
+  name: string,
+  who: Identity,
+  meta: SiteMeta,
+  visibility: Visibility = "restricted",
+): Promise<{ created: boolean }> {
   requireDb();
   const category = meta.category && meta.category in CATEGORIES ? meta.category : "misc";
   // Read first rather than `RETURNING (xmax = 0)`: xmax is a Postgres system column
@@ -167,8 +187,8 @@ export async function upsertSite(name: string, who: Identity, meta: SiteMeta): P
   const created = !existing;
   await sql.unsafe(
     `INSERT INTO sites (name, description, creator, contributors, spa_fallback, category, policies, tags, thumbnail,
-                        owner_email, contributor_emails)
-     VALUES ($1, $2, $3, ${jsonArg("$4")}, $5, $6, ${jsonArg("$8")}, ${jsonArg("$9")}, $10, $11, ${jsonArg("$12")})
+                        owner_email, contributor_emails, visibility)
+     VALUES ($1, $2, $3, ${jsonArg("$4")}, $5, $6, ${jsonArg("$8")}, ${jsonArg("$9")}, $10, $11, ${jsonArg("$12")}, $13)
      ON CONFLICT (name) DO UPDATE SET
        description = COALESCE(NULLIF($2, ''), sites.description),
        spa_fallback = $5,
@@ -190,7 +210,7 @@ export async function upsertSite(name: string, who: Identity, meta: SiteMeta): P
       meta.spa_fallback ?? false, category, meta.category ?? "",
       jsonParam(meta.policies ?? NO_POLICIES),
       jsonParam(meta.tags ?? []), meta.thumbnail ?? "screenshot",
-      ownerEmail(who), jsonParam([ownerEmail(who)]),
+      ownerEmail(who), jsonParam([ownerEmail(who)]), visibility,
     ],
   );
   invalidatePolicies(name);
@@ -210,8 +230,16 @@ export async function getSiteOr404(name: string): Promise<SiteRow> {
   return s;
 }
 
+export async function getViewableSiteOr404(who: Identity | null, name: string): Promise<SiteRow> {
+  const s = await getSiteOr404(name);
+  await requireView(who, name);
+  return s;
+}
+
 export async function listSites(q: {
+  viewer: Identity | null;
   creator?: string;
+  member?: string; // an email: only sites it owns or contributes to
   search?: string;
   limit: number;
 }): Promise<SiteRow[]> {
@@ -223,9 +251,12 @@ export async function listSites(q: {
      WHERE (${asText("$1")} IS NULL OR creator = $1)
        AND (${asText("$2")} IS NULL OR name ${ILIKE} $3 OR description ${ILIKE} $3
             OR ${jsonArrayHas("tags", "$5")})
+       AND (${asText("$7")} IS NULL OR owner_email = $7 OR ${jsonArrayHas("contributor_emails", "$7")})
+       AND ${viewableSql(q.viewer, 6)}
      ORDER BY updated_at DESC
      LIMIT $4`,
-    [q.creator ?? null, q.search ?? null, `%${q.search ?? ""}%`, q.limit, (q.search ?? "").toLowerCase()],
+    [q.creator ?? null, q.search ?? null, `%${q.search ?? ""}%`, q.limit, (q.search ?? "").toLowerCase(),
+     viewerParam(q.viewer), q.member ?? null],
   )) as SiteRow[];
 }
 

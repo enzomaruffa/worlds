@@ -10,6 +10,7 @@ import { allowDeploy } from "./ratelimit";
 import { postDeploy } from "./postdeploy";
 import { parseManifestPolicies } from "./policies";
 import { requireDeployer, requireSiteOwner } from "./ownership";
+import { accessChanged, canView } from "./access";
 
 export const SITE_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
@@ -21,7 +22,10 @@ async function requireOwner(site: string, who: Identity): Promise<void> {
   if (!dbReady()) throw new WorldsError("maintenance", "database unavailable — deploys are paused");
   requireDeployer(who);
   const existing = await getSite(site);
-  if (existing) requireSiteOwner(existing, who, "update");
+  if (!existing) return;
+  // The name is taken either way; who took it is only for those who can see the site.
+  if (!(await canView(who, site))) throw new WorldsError("forbidden", `"${site}" is taken`);
+  requireSiteOwner(existing, who, "update");
 }
 
 export interface DeployResult {
@@ -78,12 +82,17 @@ async function finalizeDeploy(site: string, root: string, who: Identity): Promis
   const policies = parseManifestPolicies(manifest);
   const { meta, warnings } = parseManifestMeta(manifest, new Set(files.map((f) => f.path)));
 
-  await store.swapSite(site, root);
-
-  const deployId = `dp_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+  // The row lands before the files, so a new site is restricted from the first byte it serves.
   let created = false;
   if (dbReady()) {
     created = (await upsertSite(site, who, { ...meta, policies })).created;
+    if (created) await accessChanged(site);
+  }
+
+  await store.swapSite(site, root);
+
+  const deployId = `dp_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+  if (dbReady()) {
     await sql`
       INSERT INTO deploys (deploy_id, site, by_handle, by_name, files, bytes)
       VALUES (${deployId}, ${site}, ${who.handle}, ${who.name}, ${files.length}, ${bytes})`;
