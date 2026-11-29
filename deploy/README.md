@@ -57,6 +57,8 @@ A reverse proxy must forward WebSocket upgrades (`/api/v1/socket`) for realtime 
 | `WORLDS_ALLOWED_DOMAINS` / `WORLDS_ALLOWED_EMAILS` | comma-separated allowlist; empty = any Google account. |
 | `WORLDS_DEPLOYERS` | comma-separated emails allowed to deploy or delete sites; empty = anyone signed in. |
 | `WORLDS_OPEN_SITES` | comma-separated site names whose owner may set them `public`. New sites start `restricted` (owner, contributors and shares only); see `docs/quickstart.md` "Who can see a site". |
+| `WORLDS_OPEN_HOST` | the open origin's hostname, e.g. `static.example.com`. Requests for it serve only `public` sites at `/sites/<site>/…`, to anyone, with no sign-in; everything else there is a 404. Unset = no open origin. Must differ from `WORLDS_BASE_DOMAIN`. |
+| `WORLDS_OPEN_ORIGIN` | the open origin's external URL, e.g. `https://static.example.com` (default `https://<WORLDS_OPEN_HOST>`). |
 | `WORLDS_OWNER_BACKFILL` | `handle:email,…` — at boot, gives sites created by `handle` with no owner email that owner (never replaces one). |
 | `WORLDS_SESSION_SECRET` | HMAC key for the session cookie — set a long random value. |
 | `WORLDS_DB` | `postgres` (default) or `sqlite` — one file, no database server to run. |

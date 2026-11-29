@@ -1,11 +1,11 @@
 import { join } from "node:path";
-import { config, LIMITS } from "./config";
+import { config, LIMITS, SITE_NAME } from "./config";
 import { WorldsError, asWorldsError, json, jsonError } from "./errors";
 import { bearerToken, identityFrom, requireCsrf, type Identity } from "./identity";
 import { authenticate, handleAdminTokens } from "./tokens";
 import { store } from "./blobstore";
 import { initDb, sql, requireDb, onDbReady } from "./db";
-import { handleDeploy, handleDeployFolder, SITE_NAME } from "./deploy";
+import { handleDeploy, handleDeployFolder } from "./deploy";
 import { handleDeleteSite } from "./remove";
 import { serveSite, siteNotFound } from "./staticsite";
 import { getViewableSiteOr404, listSites, publicSite, siteUrl, bumpVisit, getSite, CATEGORIES } from "./sites";
@@ -27,6 +27,8 @@ import { timestampKeysetBefore } from "./dialect";
 import { bareHost, foreignOrigin, isLoopback } from "./origin";
 import { canView, readableSite, requireView, viewableSql, viewerParam } from "./access";
 import { handleAdminSites } from "./sharing";
+import { serveSdk } from "./sdkfile";
+import { handleOpen } from "./open";
 
 await store.init();
 startStagingSweep();
@@ -37,7 +39,6 @@ await initDb();
 await seedWorlds(); // joins the hook's run when the db was up at boot
 
 const HOMEPAGE_DIR = new URL("../homepage", import.meta.url).pathname;
-const SDK_DIR = new URL("../sdk", import.meta.url).pathname;
 const DOCS_DIR = new URL("../docs", import.meta.url).pathname;
 const TUTORIAL_DIR = new URL("../tutorial", import.meta.url).pathname;
 const DOCSITE_DIR = new URL("../docsite", import.meta.url).pathname;
@@ -97,23 +98,6 @@ function viewerOf(req: Request): Identity | null {
 }
 
 const EMPTY_LIST = { items: [], next_cursor: null };
-
-function loader(file: string, immutable: boolean): Promise<Response | null> {
-  const f = Bun.file(join(SDK_DIR, file));
-  return f.exists().then((ok) =>
-    ok
-      ? new Response(f, {
-          headers: {
-            "content-type": "text/javascript; charset=utf-8",
-            // Evergreen /worlds.js is no-store so a new SDK reaches every site
-            // immediately (Cloudflare rewrites a .js max-age to a multi-hour edge
-            // TTL but honors no-store) — sites that need to pin use /v1/worlds.js.
-            "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-store",
-          },
-        })
-      : null,
-  );
-}
 
 // Reading order for the LLM-facing index and the concatenated llms-full.txt; any page
 // not listed is appended alphabetically, so a new doc is never silently left out.
@@ -402,6 +386,8 @@ const server = Bun.serve<SocketData, never>({
   // The largest body accepted (a full deploy bundle) plus its multipart framing.
   maxRequestBodySize: Math.max(LIMITS.deployBytes, LIMITS.assetChunkBytes) + 16 * 1024 * 1024,
   async fetch(req, srv) {
+    // Host alone picks the handler, before anything reads a cookie or a header.
+    if (config.openHost && bareHost(req.headers.get("host") ?? "") === config.openHost) return handleOpen(req);
     try {
       const url = new URL(req.url);
       const site = siteFromRequest(req, url);
@@ -492,8 +478,8 @@ const server = Bun.serve<SocketData, never>({
           headers: { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400" },
         });
       }
-      if (url.pathname === "/worlds.js") return (await loader("worlds.js", false)) ?? siteNotFound(pageSite);
-      if (url.pathname === "/v1/worlds.js") return (await loader("worlds.js", true)) ?? siteNotFound(pageSite);
+      if (url.pathname === "/worlds.js") return (await serveSdk("worlds.js", false)) ?? siteNotFound(pageSite);
+      if (url.pathname === "/v1/worlds.js") return (await serveSdk("worlds.js", true)) ?? siteNotFound(pageSite);
       if (url.pathname === "/llms.txt") return llmsTxt(false);
       if (url.pathname === "/llms-full.txt") return llmsTxt(true);
 

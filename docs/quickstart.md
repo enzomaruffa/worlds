@@ -57,8 +57,8 @@ Every site has a visibility, and it is not a `.world.json` key: a deploy never c
   sites start here. Everyone else gets the same 404 a site that doesn't exist gets, on the
   page, its uploads, its data, its documents, its sockets and every listing.
 - **`members`** — anyone signed in. Sites created before visibility existed are `members`.
-- **`public`** — like `members` for now. Only names the operator lists in `WORLDS_OPEN_SITES`
-  can use it.
+- **`public`** — like `members` here, and also served to anyone, signed in or not, on the
+  open origin. Only names the operator lists in `WORLDS_OPEN_SITES` can use it.
 
 The owner changes it with an owner token (`worlds login --token …`):
 
@@ -72,6 +72,15 @@ worlds share my-site rm bob@example.com
 The same calls are `GET /api/v1/admin/sites/<site>/access`, `PUT …/visibility`
 `{"visibility":"members"}`, `POST …/shares` `{"email":"…"}` and `DELETE …/shares/<email>`.
 Taking someone's access away closes their open sockets on the site.
+
+#### The open origin
+
+When the operator sets `WORLDS_OPEN_HOST` (e.g. `static.example.com`), a `public` site's
+files are served there at `https://static.example.com/sites/<site>/…`, with no sign-in. Only the
+deployed files and assets are served, plus `/worlds.js`; files and folders whose name starts with
+`.` (such as `.world.json`) are not. There is no API, data, uploads or socket on that host yet,
+and every other path gets the same 404. Setting the site back to `members` or `restricted`
+takes it off the open origin on the next request.
 
 ### Document schemas (`.world.json` → `docs`)
 

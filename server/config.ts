@@ -19,6 +19,24 @@ function ownerBackfill(raw: string | undefined): { handle: string; email: string
   });
 }
 
+// "Static.Example.com:443." → "static.example.com".
+function hostName(raw: string | undefined): string | null {
+  const h = (raw ?? "").trim().toLowerCase().replace(/:\d*$/, "").replace(/\.+$/, "");
+  return h || null;
+}
+
+function openOrigin(raw: string | undefined, host: string | null): string | null {
+  if (!host) return null;
+  if (!raw) return `https://${host}`;
+  const u = new URL(raw);
+  if (!/^https?:$/.test(u.protocol) || u.hostname !== host) {
+    throw new Error(`WORLDS_OPEN_ORIGIN: "${raw}" must be an http(s) URL on WORLDS_OPEN_HOST (${host})`);
+  }
+  return u.origin;
+}
+
+const OPEN_HOST = hostName(process.env.WORLDS_OPEN_HOST);
+
 export const config = {
   port: Number(process.env.WORLDS_PORT ?? 8420),
   dataDir: process.env.WORLDS_DATA_DIR ?? "./data",
@@ -67,6 +85,10 @@ export const config = {
   ownerBackfill: ownerBackfill(process.env.WORLDS_OWNER_BACKFILL),
   // Site names an owner may set to `public`.
   openSites: (process.env.WORLDS_OPEN_SITES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),
+  // The open origin: requests for this Host are answered by server/open/ and nothing else.
+  // Unset means there is no open origin.
+  openHost: OPEN_HOST,
+  openOrigin: openOrigin(process.env.WORLDS_OPEN_ORIGIN, OPEN_HOST),
   // HMAC key for the session cookie — MUST be set to a random value in production.
   // `||` so a present-but-empty var takes the dev value and trips the guard below.
   sessionSecret: process.env.WORLDS_SESSION_SECRET || DEV_SESSION_SECRET,
@@ -83,6 +105,12 @@ if (config.authMode === "google" && !config.dev && config.sessionSecret === DEV_
       "or run with WORLDS_DEV=1. Refusing to start with a publicly-known session key.",
   );
 }
+
+if (config.openHost && config.openHost === hostName(config.baseDomain)) {
+  throw new Error("WORLDS_OPEN_HOST must differ from WORLDS_BASE_DOMAIN, or the platform would be served as the open origin");
+}
+
+export const SITE_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
 export const RESERVED_SITES = new Set([
   "api", "www", "home", "hello", "assets", "uploads", "list", "mcp", "docs", "u",
