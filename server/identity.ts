@@ -7,6 +7,7 @@ export interface Identity {
   handle: string; // email local-part, lowercased — frozen rule (creator URLs)
   name: string;
   avatar: string;
+  via?: "cookie" | "token" | "gateway" | "dev";
 }
 
 // Deterministic avatar from the email (Gravatar if they have one, identicon
@@ -33,14 +34,39 @@ function mk(email: string, name?: string, picture?: string): Identity {
   return { email, handle, name: name || deriveName(handle), avatar: picture || avatarFor(email) };
 }
 
+// Only the wt_ prefix counts: a gateway may forward its own Authorization header.
+const BEARER = /^Bearer\s+(wt_\S*)\s*$/i;
+
+export function bearerToken(req: Request): string | null {
+  return BEARER.exec(req.headers.get("authorization") ?? "")?.[1] ?? null;
+}
+
+// The lookup needs the database, so the server resolves a bearer once per request
+// (tokens.ts `authenticate`) and identityFrom stays synchronous.
+const bearers = new WeakMap<Request, Identity | null>();
+
+export function rememberBearer(req: Request, who: Identity | null): void {
+  bearers.set(req, who);
+}
+
+export function tokenIdentity(email: string): Identity {
+  return { ...mk(email), via: "token" };
+}
+
 export function identityFrom(req: Request): Identity {
+  if (bearerToken(req) !== null) {
+    const who = bearers.get(req);
+    if (!who) throw new WorldsError("unauthorized", "invalid, expired or revoked token");
+    return who;
+  }
+
   // Dev: stub identity (a header may still override, for impersonation in tests).
-  if (config.dev) return mk(req.headers.get("x-auth-request-email") || "dev@localhost");
+  if (config.dev) return { ...mk(req.headers.get("x-auth-request-email") || "dev@localhost"), via: "dev" };
 
   if (config.authMode === "gateway") {
     for (const h of EMAIL_HEADERS) {
       const email = req.headers.get(h);
-      if (email) return mk(email);
+      if (email) return { ...mk(email), via: "gateway" };
     }
     throw new WorldsError("unauthorized", "no verified identity on request");
   }
@@ -48,7 +74,15 @@ export function identityFrom(req: Request): Identity {
   // google: our signed session cookie carries the verified Google identity.
   const s = sessionFrom(req);
   if (!s) throw new WorldsError("unauthorized", "sign in required");
-  return mk(s.email, s.name, s.picture);
+  return { ...mk(s.email, s.name, s.picture), via: "cookie" };
+}
+
+// Site pages share the platform origin and the viewer's cookie, so admin actions
+// accept nothing a browser attaches on its own.
+export function requireOwnerToken(req: Request): Identity {
+  const who = identityFrom(req);
+  if (who.via !== "token") throw new WorldsError("forbidden", "admin actions need an owner token");
+  return who;
 }
 
 export function requireCsrf(req: Request): void {

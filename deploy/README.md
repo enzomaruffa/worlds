@@ -76,6 +76,10 @@ Access), set `WORLDS_AUTH=gateway` and have the proxy inject the verified email 
 `X-Auth-Request-Email` (or `Cf-Access-Authenticated-User-Email`). Worlds trusts that header
 and skips its own sign-in. The proxy must protect every host, including `*.<your-domain>`.
 
+## API tokens
+
+Shell access to the container is the root of trust: `bun server/admin.ts token create-owner --email <e> --label <l> [--expires-days N]` prints an owner token once (`token list --email <e>` and `token revoke <id>` manage them). See [docs/limits.md](../docs/limits.md#api-tokens).
+
 ## Storage & scaling
 
 Sites and uploads live under `WORLDS_DATA_DIR` via a `BlobStore` abstraction (local

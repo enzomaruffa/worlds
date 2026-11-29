@@ -2031,3 +2031,163 @@ describe("ownership by email (own server, restarted with owner env)", () => {
     expect((await remove(SITE, OWNER)).status).toBe(200);
   });
 });
+
+describe("api tokens (google mode)", () => {
+  const TPORT = 10700 + Math.floor(Math.random() * 300);
+  const TB = `http://localhost:${TPORT}`;
+  const SECRET = "tok-secret";
+  const OWNER = `tok${RUN}@x.com`;
+  const OTHER = `other${RUN}@x.com`;
+  const SITE = `tok-${RUN}`;
+  const FOREIGN = `tok-${RUN}-theirs`;
+  let tproc: ReturnType<typeof Bun.spawn>;
+  let tdir: string;
+  let env: Record<string, string>;
+  let owner: { id: string; token: string };
+  const secrets: string[] = [];
+
+  const cookie = (email: string) =>
+    `world_session=${sealAs(SECRET, "session", { email, name: "Tester", picture: "", exp: Date.now() + 3_600_000 })}`;
+  const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+  const at = (method: string, path: string, headers: Record<string, string>, body?: unknown) =>
+    fetch(`${TB}${path}`, {
+      method,
+      redirect: "manual",
+      headers: { "x-worlds-csrf": "1", ...(body !== undefined ? { "content-type": "application/json" } : {}), ...headers },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  async function deployAs(site: string, headers: Record<string, string>) {
+    const form = new FormData();
+    form.set("site", site);
+    form.set("bundle", await bundle({ "index.html": `<h1>${site}</h1>` }), "bundle.tgz");
+    return fetch(`${TB}/api/v1/deploy`, { method: "POST", headers: { "x-worlds-csrf": "1", ...headers }, body: form });
+  }
+  function admin(...args: string[]): { code: number; out: string } {
+    const r = Bun.spawnSync(["bun", "server/admin.ts", ...args], { cwd: new URL("..", import.meta.url).pathname, env });
+    return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
+  }
+  function mintOwner(email: string, extra: string[] = []): { id: string; token: string } {
+    const r = admin("token", "create-owner", "--email", email, "--label", "test", ...extra);
+    if (r.code !== 0) throw new Error(`create-owner failed: ${r.out}`);
+    const token = r.out.split("\n").find((l) => l.startsWith("wt_"))!;
+    secrets.push(token.slice(20));
+    return { id: token.slice(3, 19), token };
+  }
+  async function rawSql(text: string, params: unknown[]) {
+    if (process.env.WORLDS_DB === "sqlite") {
+      const db = new Database(join(tdir, "worlds.sqlite"));
+      db.query(text.replace(/\$\d+/g, "?")).run(...(params as never[]));
+      db.close();
+      return;
+    }
+    const db = new SQL(process.env.DATABASE_URL ?? "postgres://world:world@localhost:5499/world");
+    await db.unsafe(text, params);
+    await db.close();
+  }
+
+  beforeAll(async () => {
+    tdir = await mkdtemp(join(tmpdir(), "worlds-tok-"));
+    env = { ...process.env, WORLDS_PORT: String(TPORT), WORLDS_DATA_DIR: tdir, WORLDS_DEV: "0", WORLDS_AUTH: "google",
+            WORLDS_SESSION_SECRET: SECRET, GOOGLE_CLIENT_ID: "test-client.apps.googleusercontent.com", GOOGLE_CLIENT_SECRET: "test-secret",
+            WORLDS_PUBLIC_ORIGIN: TB, WORLDS_DISABLE_WORKERS: "1", WORLDS_SEED: "0", WORLDS_DEPLOYERS: "", WORLDS_OWNER_BACKFILL: "" } as Record<string, string>;
+    tproc = Bun.spawn(["bun", "server/index.ts"], { cwd: new URL("..", import.meta.url).pathname, env, stdout: "ignore", stderr: "ignore" });
+    for (let i = 0; i < 60; i++) {
+      try { if ((await fetch(`${TB}/healthz`)).ok) break; } catch { /* booting */ }
+      await Bun.sleep(100);
+    }
+    owner = mintOwner(OWNER);
+    const theirs = await deployAs(FOREIGN, { cookie: cookie(OTHER) });
+    if (theirs.status !== 200) throw new Error(`deploy failed: ${theirs.status} ${await theirs.text()}`);
+  });
+  afterAll(async () => { tproc?.kill(); await rm(tdir, { recursive: true, force: true }); });
+
+  test("an owner token signs in without a cookie and deploys a site its email owns", async () => {
+    const me = await at("GET", "/api/v1/me", bearer(owner.token));
+    expect(me.status).toBe(200);
+    expect((await me.json()).email).toBe(OWNER);
+    expect((await deployAs(SITE, bearer(owner.token))).status).toBe(200);
+    expect((await deployAs(SITE, bearer(owner.token))).status).toBe(200);
+    expect((await deployAs(FOREIGN, bearer(owner.token))).status).toBe(403);
+    const page = await at("GET", "/", { ...bearer(owner.token), accept: "text/html" });
+    expect(page.status).toBe(200);
+  });
+
+  test("a bad, revoked or expired token is 401, even next to a valid cookie, and never a redirect", async () => {
+    const revoked = mintOwner(OWNER);
+    expect(admin("token", "revoke", revoked.id).code).toBe(0);
+    const expired = mintOwner(OWNER, ["--expires-days", "1"]);
+    await rawSql("UPDATE tokens SET expires_at = $1 WHERE id = $2", [new Date(Date.now() - 1000).toISOString(), expired.id]);
+    const tampered = owner.token.slice(0, -2) + (owner.token.endsWith("AA") ? "BB" : "AA");
+    for (const t of ["wt_bad", tampered, revoked.token, expired.token, `wt_0123456789abcdef_${"A".repeat(43)}`]) {
+      const me = await at("GET", "/api/v1/me", bearer(t));
+      expect(me.status).toBe(401);
+      expect((await me.json()).error.code).toBe("unauthorized");
+      expect((await at("GET", "/api/v1/me", { ...bearer(t), cookie: cookie(OWNER) })).status).toBe(401);
+      const html = await at("GET", "/", { ...bearer(t), accept: "text/html" });
+      expect(html.status).toBe(401);
+      expect(html.headers.get("location")).toBeNull();
+    }
+  });
+
+  test("admin actions refuse a cookie session", async () => {
+    const res = await at("GET", "/api/v1/admin/tokens", { cookie: cookie(OWNER) });
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.message).toBe("admin actions need an owner token");
+    expect((await at("POST", "/api/v1/admin/tokens", { cookie: cookie(OWNER) }, { label: "x", site: SITE, collections: ["a"], ops: ["create"] })).status).toBe(403);
+  });
+
+  test("an owner token creates, lists and revokes writer tokens for its own sites", async () => {
+    const body = { label: "ingest", site: SITE, collections: ["events", "runs"], ops: ["create", "upsert"], expires_days: 30 };
+    const created = await at("POST", "/api/v1/admin/tokens", bearer(owner.token), body);
+    expect(created.status).toBe(200);
+    const writer = await created.json();
+    expect(writer.token).toStartWith(`wt_${writer.id}_`);
+    secrets.push(writer.token.slice(20));
+
+    expect((await at("POST", "/api/v1/admin/tokens", bearer(owner.token), { ...body, site: FOREIGN })).status).toBe(403);
+    expect((await at("POST", "/api/v1/admin/tokens", bearer(owner.token), { ...body, ops: ["drop"] })).status).toBe(400);
+    expect((await at("POST", "/api/v1/admin/tokens", bearer(owner.token), { ...body, collections: ["Bad Name"] })).status).toBe(400);
+
+    const listed = await at("GET", "/api/v1/admin/tokens", bearer(owner.token));
+    expect(listed.status).toBe(200);
+    const text = await listed.text();
+    expect(text).not.toContain("secret_hash");
+    const item = JSON.parse(text).items.find((t: { id: string }) => t.id === writer.id);
+    expect(item).toMatchObject({ kind: "writer", label: "ingest", site: SITE, collections: ["events", "runs"], ops: ["create", "upsert"], revoked_at: null });
+    expect(item.expires_at).toBeTruthy();
+    const mine = JSON.parse(text).items.find((t: { id: string }) => t.id === owner.id);
+    expect(mine.kind).toBe("owner");
+    expect(mine.last_used_at).toBeTruthy();
+
+    // A writer token is not a person on the private origin.
+    for (const res of [
+      await at("GET", "/api/v1/me", bearer(writer.token)),
+      await at("POST", "/api/v1/db/events", { ...bearer(writer.token), host: `${SITE}.worlds.localhost` }, { n: 1 }),
+      await deployAs(SITE, bearer(writer.token)),
+      await at("GET", "/api/v1/admin/tokens", bearer(writer.token)),
+    ]) expect(res.status).toBe(401);
+
+    const other = mintOwner(OTHER);
+    expect((await at("DELETE", `/api/v1/admin/tokens/${writer.id}`, bearer(other.token))).status).toBe(404);
+    const revoked = await at("DELETE", `/api/v1/admin/tokens/${writer.id}`, bearer(owner.token));
+    expect(revoked.status).toBe(200);
+    expect((await revoked.json()).revoked_at).toBeTruthy();
+    const after = (await (await at("GET", "/api/v1/admin/tokens", bearer(owner.token))).json()).items;
+    expect(after.find((t: { id: string }) => t.id === writer.id).revoked_at).toBeTruthy();
+  });
+
+  test("a token secret appears only in its create output", async () => {
+    const outputs = [
+      await (await at("GET", "/api/v1/admin/tokens", bearer(owner.token))).text(),
+      await (await at("GET", "/api/v1/me", bearer(owner.token))).text(),
+      admin("token", "list", "--email", OWNER).out,
+      admin("token", "list", "--email", OTHER).out,
+    ];
+    expect(secrets.length).toBeGreaterThan(2);
+    for (const o of outputs) {
+      expect(o).not.toContain("secret_hash");
+      for (const s of secrets) expect(o).not.toContain(s);
+    }
+    expect(outputs[2]).toContain(owner.id);
+  });
+});

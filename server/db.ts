@@ -154,6 +154,23 @@ async function migratePostgres(): Promise<void> {
     )`;
   await sql`CREATE INDEX IF NOT EXISTS connector_calls_at ON connector_calls (at DESC)`;
   await sql`CREATE INDEX IF NOT EXISTS connector_calls_who ON connector_calls (by_handle, at DESC)`;
+  // API tokens (tokens.ts). Only the SHA-256 of the secret is kept.
+  await sql`
+    CREATE TABLE IF NOT EXISTS tokens (
+      id           text PRIMARY KEY,
+      secret_hash  text NOT NULL,
+      kind         text NOT NULL,
+      owner_email  text NOT NULL,
+      label        text NOT NULL,
+      site         text,
+      collections  jsonb NOT NULL DEFAULT '[]',
+      ops          jsonb NOT NULL DEFAULT '[]',
+      created_at   timestamptz NOT NULL DEFAULT now(),
+      expires_at   timestamptz,
+      revoked_at   timestamptz,
+      last_used_at timestamptz
+    )`;
+  await sql`CREATE INDEX IF NOT EXISTS tokens_owner ON tokens (owner_email, created_at DESC)`;
   // Collaborative documents (docs.ts): one snapshot per doc plus the log of committed
   // updates since it, per epoch.
   await sql`
@@ -264,6 +281,22 @@ async function migrateSqlite(): Promise<void> {
     )`);
   await sql.unsafe(`CREATE INDEX IF NOT EXISTS connector_calls_at ON connector_calls (at DESC)`);
   await sql.unsafe(`CREATE INDEX IF NOT EXISTS connector_calls_who ON connector_calls (by_handle, at DESC)`);
+  await sql.unsafe(`
+    CREATE TABLE IF NOT EXISTS tokens (
+      id           TEXT PRIMARY KEY,
+      secret_hash  TEXT NOT NULL,
+      kind         TEXT NOT NULL,
+      owner_email  TEXT NOT NULL,
+      label        TEXT NOT NULL,
+      site         TEXT,
+      collections  TEXT NOT NULL DEFAULT '[]',
+      ops          TEXT NOT NULL DEFAULT '[]',
+      created_at   TEXT NOT NULL DEFAULT (${NOW}),
+      expires_at   TEXT,
+      revoked_at   TEXT,
+      last_used_at TEXT
+    )`);
+  await sql.unsafe(`CREATE INDEX IF NOT EXISTS tokens_owner ON tokens (owner_email, created_at DESC)`);
   await sql.unsafe(`
     CREATE TABLE IF NOT EXISTS docs (
       site         TEXT NOT NULL,
