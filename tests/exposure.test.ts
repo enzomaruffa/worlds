@@ -877,16 +877,19 @@ describe("open origin writer tokens", () => {
     expect(await privItems(WOTHER, "status")).toEqual([]);
   });
 
-  test("a missing, bad, revoked, expired or owner token is 401", async () => {
+  test("a bad, revoked, expired or owner token is 401, and no token at all is a visitor's write", async () => {
     const revoked = await mint(["status"], ["upsert"]);
     expect((await ownerApi("DELETE", `/api/v1/admin/tokens/${revoked.id}`)).status).toBe(200);
     const expired = await mint(["status"], ["upsert"]);
     await rawSql("UPDATE tokens SET expires_at = $1 WHERE id = $2", [new Date(Date.now() - 60_000).toISOString(), expired.id]);
     const flipped = upsert.token.slice(0, -1) + (upsert.token.endsWith("A") ? "B" : "A");
-    const cases: [string, Response][] = [
+    const visitor: [string, Response][] = [
       ["none PUT", await write("PUT", "/api/v1/db/status/now", null, { players: 1 })],
       ["none POST", await write("POST", "/api/v1/db/status", null, { players: 1 })],
       ["none DELETE", await write("DELETE", "/api/v1/db/status/now", null)],
+    ];
+    for (const [probe, res] of visitor) expect({ probe, ...(await answer(res)) }).toEqual({ probe, ...notFound });
+    const cases: [string, Response][] = [
       ["garbage", await write("PUT", "/api/v1/db/status/now", "nope", { players: 1 })],
       ["wrong secret", await write("PUT", "/api/v1/db/status/now", flipped, { players: 1 })],
       ["revoked", await write("PUT", "/api/v1/db/status/now", revoked.token, { players: 1 })],

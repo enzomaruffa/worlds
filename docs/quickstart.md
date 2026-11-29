@@ -157,7 +157,8 @@ the deploy.
 - `write`: `owner` limits create, update, replace, increment and delete to the owner and
   contributors. `token` also refuses browser sessions, so only an owner's API token can
   write here, and a writer token can on the open origin (see "Writing from a server").
-  `signed-in` and `anonymous` keep the default.
+  `signed-in` and `anonymous` keep the default on the private origin. On the open origin they
+  let visitors create documents (see "Guestbooks and anonymous writes").
 - `create_only: true`: anyone may create, but only the owner and contributors may change or
   delete a document.
 - `fields`: the attribute rules from document schemas, one per top-level key. Undeclared keys
@@ -167,8 +168,8 @@ the deploy.
 - `read: "public"` also serves the collection on the open origin, when the site is `public`.
   Documents there carry no `created_by`, unless the rule sets `expose_author: true`, which
   shows the author's handle (never their email), or `token:<label>` for a writer token's.
-- `per_ip_per_hour` and `turnstile` are accepted and stored for the public origin; the private
-  origin does not use them.
+- `per_ip_per_hour` and `turnstile` only apply to visitors' creates on the open origin; the
+  private origin does not use them.
 
 A deploy whose rules widen a collection (`read: "public"`, or `write: "token"` or
 `"anonymous"`, where its rule was narrower or absent before) is refused with 403 unless it
@@ -212,14 +213,70 @@ curl -X PUT https://static.example.com/api/v1/db/servers/main \
 - The rule must say `write: "token"` or `"anonymous"`. Its `fields`, `max_bytes`, `max_docs` and
   `create_only` apply as they do on the private origin. Under `create_only` a token can create
   documents but not replace, patch or delete them.
-- A missing, invalid, expired or revoked token gets 401 `unauthorized`. So does an owner token,
-  which only works on the private origin, and a writer token sent to the private origin.
+- An invalid, expired or revoked token gets 401 `unauthorized`. So does an owner token, which
+  only works on the private origin, and a writer token sent to the private origin. A request
+  with no `Authorization` header is a visitor's write (see "Guestbooks and anonymous writes").
 - Anything a valid token may not do (another site, collection or op, or a collection whose rule
   doesn't let tokens write) gets the open origin's plain 404.
 - A token's documents record `created_by: "token:<id>"`. The open origin hides it, or under
   `expose_author` shows `token:<label>`, so label the token the way it should appear.
 - Subscribers on both origins see these writes like any other. Each token may write 600 times
   a minute (then 429 `rate_limited`), and a request body is at most 256KB plus 4KB.
+
+### Guestbooks and anonymous writes
+
+A public site's page can take writes from its visitors, like a guestbook, a wish box or a poll.
+Visitors can only create documents, and only in collections whose rule says
+`write: "anonymous"`:
+
+```json
+{
+  "collections": {
+    "guestbook": {
+      "read": "public", "write": "anonymous", "create_only": true,
+      "per_ip_per_hour": 3, "max_docs": 5000,
+      "fields": {"name": {"type": "string", "maxLen": 40},
+                 "msg":  {"type": "string", "maxLen": 280}}
+    }
+  }
+}
+```
+
+```js
+await worlds.db.collection("guestbook").create({ name, msg });
+```
+
+Deploying this rule widens the collection, so it needs an owner token and `--allow-widen`.
+
+- Only a create from the site's own page counts: the request must carry this origin's `Origin`
+  header, `Sec-Fetch-Site` (when sent) must be `same-origin`, and the body must be
+  `application/json`. Anything else, another site's page posting from its visitors' browsers
+  included, gets the open origin's plain 404, and so does a collection whose rule doesn't let
+  visitors write.
+- Replacing, patching, deleting or incrementing gets 403 `forbidden`. The owner and
+  contributors moderate on the private origin, where they can delete any document as usual.
+- `write: "signed-in"` takes creates only from a visitor signed in on the open origin (see
+  "Signing in on the open origin" in the SDK docs). Anyone else gets 401 `unauthorized`, so the
+  page can call `worlds.signIn()`. Signed-in visitors can't replace, patch or delete their own
+  documents there yet either.
+- Every string is plain text: `<` and `>` are refused (400) in values, and in keys when the rule
+  declares no `fields`. A field can opt out with `plainText: false`. Even so, put visitors' text
+  on the page with `textContent`, never `innerHTML`.
+- Declare `fields`. Without them any JSON object is accepted, up to 4 levels deep and 32 keys.
+- Caps, each refused with 429 `rate_limited` and a `retry_after`, and nothing written:
+  `per_ip_per_hour` creates per collection per visitor address (default 20), 120 an hour per
+  address across all sites, and 2000 an hour per site.
+- `max_docs` defaults to 10,000 and `max_bytes` to 4096 when the rule leaves them out. A full
+  collection is 429 `quota_exceeded`. A body over `max_bytes` plus 1KB is 413 before it is read.
+- `turnstile: true` also needs a [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/)
+  widget on the page. Pass its answer with `create(data, { turnstile: token })`. A missing or
+  failed answer is 403 `forbidden`. The operator sets `WORLDS_TURNSTILE_SECRET`; without it every
+  create into such a collection is 503 `maintenance`.
+- An anonymous visitor's document records `created_by: "anon:<hash>"`, a hash of their address
+  and the day, so the owner can spot a flood on the private origin. It never stores the address
+  and can't be turned back into it. A signed-in visitor's records their handle. The open origin
+  hides both, or under `expose_author` shows `anonymous` or the handle.
+- These caps hold for signed-in visitors too, by address.
 
 ## Connectors (operator setup)
 

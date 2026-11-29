@@ -315,7 +315,7 @@
     const withSite = (path) => siteQ ? `${path}${path.includes("?") ? "&" : "?"}${siteQ}` : path;
     const readOnly = () => Promise.reject(new WorldsError("invalid_request", "cross-world access is read-only", 400));
     return {
-      create: (data) => otherSite ? readOnly() : call("POST", base, data),
+      create: (data, opts = {}) => otherSite ? readOnly() : call("POST", base, data, opts.turnstile ? { headers: { "cf-turnstile-response": opts.turnstile } } : {}),
       get: (id) => call("GET", withSite(`${base}/${encodeURIComponent(id)}`)),
       update: (id, patch, opts = {}) => {
         if (otherSite)

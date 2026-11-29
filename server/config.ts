@@ -74,6 +74,16 @@ function accessCertsUrl(raw: string | undefined): string | null {
   return u.href;
 }
 
+// Tests stub the siteverify endpoint; nothing but a loopback URL is accepted.
+function turnstileVerifyUrl(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const u = new URL(raw);
+  if (!/^https?:$/.test(u.protocol) || !["127.0.0.1", "localhost", "[::1]"].includes(u.hostname)) {
+    throw new Error("WORLDS_TURNSTILE_VERIFY_URL must be a loopback http(s) URL");
+  }
+  return u.href;
+}
+
 const OPEN_HOST = hostName(process.env.WORLDS_OPEN_HOST);
 
 export const config = {
@@ -135,6 +145,10 @@ export const config = {
   openAccessTeam: accessTeam(process.env.WORLDS_OPEN_ACCESS_TEAM),
   openAccessAud: accessAud(process.env.WORLDS_OPEN_ACCESS_AUD),
   openAccessCertsUrl: accessCertsUrl(process.env.WORLDS_OPEN_ACCESS_CERTS_URL),
+  // Cloudflare Turnstile, for collections whose rule sets `turnstile: true`. Unset refuses
+  // every create into them.
+  turnstileSecret: process.env.WORLDS_TURNSTILE_SECRET || null,
+  turnstileVerifyUrl: turnstileVerifyUrl(process.env.WORLDS_TURNSTILE_VERIFY_URL),
   // HMAC key for the session cookie — MUST be set to a random value in production.
   // `||` so a present-but-empty var takes the dev value and trips the guard below.
   sessionSecret: process.env.WORLDS_SESSION_SECRET || DEV_SESSION_SECRET,
@@ -193,6 +207,14 @@ export const LIMITS = {
   assetsPerSiteBytes: 4 * 1024 * 1024 * 1024,
   assetChunkBytes: 64 * 1024 * 1024,
   tokenWritesPerMinute: 600,
+  // Creates from open-origin visitors, anonymous or signed in there.
+  anonWritesPerCollectionPerIpPerHour: 20, // when the rule sets no per_ip_per_hour
+  anonWritesPerIpPerHour: 120,
+  anonWritesPerSitePerHour: 2000,
+  anonMaxDocs: 10_000, // when the rule sets no max_docs
+  anonDocBytes: 4096, // when the rule sets no max_bytes
+  anonDepth: 4, // when the rule declares no fields
+  anonKeys: 32, // when the rule declares no fields
 };
 
 function positiveEnv(name: string): number | undefined {
@@ -204,3 +226,5 @@ function positiveEnv(name: string): number | undefined {
 LIMITS.assetBytes = positiveEnv("WORLDS_ASSET_MAX_BYTES") ?? LIMITS.assetBytes;
 LIMITS.assetsPerSiteBytes = positiveEnv("WORLDS_ASSETS_PER_SITE_BYTES") ?? LIMITS.assetsPerSiteBytes;
 LIMITS.tokenWritesPerMinute = positiveEnv("WORLDS_OPEN_TOKEN_WRITES_PER_MIN") ?? LIMITS.tokenWritesPerMinute;
+LIMITS.anonWritesPerIpPerHour = positiveEnv("WORLDS_OPEN_ANON_WRITES_PER_IP_PER_HOUR") ?? LIMITS.anonWritesPerIpPerHour;
+LIMITS.anonWritesPerSitePerHour = positiveEnv("WORLDS_OPEN_ANON_WRITES_PER_SITE_PER_HOUR") ?? LIMITS.anonWritesPerSitePerHour;

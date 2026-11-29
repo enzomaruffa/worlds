@@ -29,8 +29,10 @@ A `public` site is also served to anyone at `https://<open-host>/sites/<site>/`.
   resolves `{email, handle}`.
 - `worlds.db.collection(c)` can `list`, `get` and `subscribe` to the site's own collections
   whose `.world.json` rule says `read: "public"`, and, for a signed-in visitor, `read: "signed-in"`.
-  Documents come without `created_by` unless the rule sets `expose_author: true`. Any other
-  collection, site or write rejects `not_found`.
+  Documents come without `created_by` unless the rule sets `expose_author: true`. `create`
+  works in collections whose rule says `write: "anonymous"`, or `write: "signed-in"` for a
+  signed-in visitor (see "Guestbooks and anonymous writes" in the quickstart). Any other
+  collection, site or write rejects `not_found`, and changing a document rejects `forbidden`.
 - `worlds.ws`, `actors`, `room`, `rooms` and `doc` report a `forbidden` error (to `onError`, or
   the console); `worlds.ws.ping()` rejects. There is no leave pill and no visit beacon.
 
@@ -91,6 +93,7 @@ Named collections of JSON documents (≤256KB each), scoped to your site automat
 ```js
 const c = worlds.db.collection("posts");
 const doc = await c.create({ title: "hi", votes: 0 });   // {id, data, created_by, created_at, updated_at}
+await c.create(data, { turnstile: token });              // a Turnstile answer, for a rule with `turnstile: true`
 await c.get(doc.id);
 await c.update(doc.id, { title: "hi!" });                 // shallow merge
 await c.replace(doc.id, { title: "fresh" });         // creates it under that id if missing

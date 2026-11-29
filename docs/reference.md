@@ -79,6 +79,14 @@ export interface UpdateOpts {
 }
 ```
 
+### `interface CreateOpts`
+
+```ts
+export interface CreateOpts {
+  turnstile?: string; // a Cloudflare Turnstile widget's answer, for a collection whose rule sets `turnstile: true`
+}
+```
+
 ### `interface Doc`
 
 ```ts
@@ -113,7 +121,7 @@ export interface ChangeEvent<T = any> {
 
 ```ts
 export interface Collection<T = any> {
-  create(data: T): Promise<Doc<T>>;
+  create(data: T, opts?: CreateOpts): Promise<Doc<T>>;
   get(id: string): Promise<Doc<T>>;
   update(id: string, patch: Partial<T>, opts?: UpdateOpts): Promise<Doc<T>>;
   replace(id: string, data: T): Promise<Doc<T>>; // creates the document under `id` when there is none
@@ -856,6 +864,13 @@ Quotas are floors: they can go up, never down for existing behavior.
 | `assetsPerSiteBytes` | 4 GB |
 | `assetChunkBytes` | 64 MB |
 | `tokenWritesPerMinute` | 600 |
+| `anonWritesPerCollectionPerIpPerHour` | 20 |
+| `anonWritesPerIpPerHour` | 120 |
+| `anonWritesPerSitePerHour` | 2000 |
+| `anonMaxDocs` | 10000 |
+| `anonDocBytes` | 4 KB |
+| `anonDepth` | 4 |
+| `anonKeys` | 32 |
 
 Reserved site names (cannot be deployed to): `api`, `www`, `home`, `hello`, `assets`, `uploads`, `list`, `mcp`, `docs`, `u`.
 

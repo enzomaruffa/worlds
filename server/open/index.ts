@@ -10,7 +10,7 @@ import { upgradeOpenSocket, type OpenSocketHost } from "./ws";
 // cookie or an identity header, and must not import anything that does: the import
 // graph from this file is checked by tests/exposure.test.ts.
 
-type Route = (req: Request, url: URL) => Promise<Response | null>;
+type Route = (req: Request, url: URL, peer: string) => Promise<Response | null>;
 
 const ROUTES: Route[] = [serveOpenSdk, redirectOldPath, serveOpenSite, serveOpenApi, serveOpenAuth, serveOpenWrite];
 
@@ -41,7 +41,7 @@ export async function handleOpen(req: Request, sockets: OpenSocketHost): Promise
     const url = new URL(req.url);
     if (await upgradeOpenSocket(req, url, sockets)) return undefined as never;
     for (const route of ROUTES) {
-      const res = await route(req, url);
+      const res = await route(req, url, sockets.peer);
       if (res) return withOpenHeaders(res);
     }
   } catch (e) {

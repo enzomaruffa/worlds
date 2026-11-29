@@ -70,6 +70,13 @@ export function sameOrigin(req: Request): boolean {
   return site === null || site === "same-origin";
 }
 
+// For writes a visitor makes without a token: the browser must name this origin, which it
+// always does on a POST, so a page on another site can't post from its visitors' browsers.
+export function sentFromThisOrigin(req: Request): boolean {
+  const site = req.headers.get("sec-fetch-site");
+  return req.headers.get("origin") === config.openOrigin && (site === null || site === "same-origin");
+}
+
 // The visitor's open session, from this origin's own cookie and nothing else.
 export function openSessionFrom(req: Request): OpenSession | null {
   if (!accessEnabled() || !sameOrigin(req)) return null;
