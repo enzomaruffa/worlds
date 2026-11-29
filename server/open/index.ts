@@ -1,5 +1,7 @@
 import { WorldsError } from "../errors";
 import { redirectOldPath, serveOpenSdk, serveOpenSite } from "./static";
+import { serveOpenApi } from "./api";
+import { upgradeOpenSocket, type OpenSocketHost } from "./ws";
 
 // The open origin: a few explicitly public sites, served to anyone. It never reads a
 // cookie or an identity header, and must not import anything that does: the import
@@ -7,7 +9,7 @@ import { redirectOldPath, serveOpenSdk, serveOpenSite } from "./static";
 
 type Route = (req: Request, url: URL) => Promise<Response | null>;
 
-const ROUTES: Route[] = [serveOpenSdk, redirectOldPath, serveOpenSite];
+const ROUTES: Route[] = [serveOpenSdk, redirectOldPath, serveOpenSite, serveOpenApi];
 
 const NOT_FOUND_HEADERS = {
   "content-type": "text/plain; charset=utf-8",
@@ -31,9 +33,10 @@ function withOpenHeaders(res: Response): Response {
   return res;
 }
 
-export async function handleOpen(req: Request): Promise<Response> {
+export async function handleOpen(req: Request, sockets: OpenSocketHost): Promise<Response> {
   try {
     const url = new URL(req.url);
+    if (await upgradeOpenSocket(req, url, sockets)) return undefined as never;
     for (const route of ROUTES) {
       const res = await route(req, url);
       if (res) return withOpenHeaders(res);

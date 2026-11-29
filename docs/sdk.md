@@ -18,6 +18,27 @@ await worlds.ready;             // resolves once the site context is loaded
 worlds.site;                    // {name, url} — populated after `await worlds.ready`
 ```
 
+## Public pages (the open origin)
+
+A `public` site is also served to anyone at `https://<open-host>/sites/<site>/`. The same
+`/worlds.js` works there, with no sign-in. The SDK notices it is on that host from the
+`/sites/<site>/` path and the host's `/api/v1/site` answer, and then:
+
+- `worlds.me()` resolves `null`, and nothing redirects to sign-in.
+- `worlds.db.collection(c)` can `list`, `get` and `subscribe` to the site's own collections
+  whose `.world.json` rule says `read: "public"`. Documents come without `created_by` unless the
+  rule sets `expose_author: true`. Any other collection, site or write rejects `not_found`.
+- `worlds.ws`, `actors`, `room`, `rooms` and `doc` report a `forbidden` error (to `onError`, or
+  the console); `worlds.ws.ping()` rejects. There is no leave pill and no visit beacon.
+
+```js
+worlds.signIn();          // go through sign-in and come back to this page
+await worlds.signOut();   // end this browser's session
+```
+
+When the server closes the socket with code 4401 or 4403 (sign-in needed, or the site went
+private), the SDK stops reconnecting, on either origin.
+
 ## Errors
 
 Every rejected promise is a `WorldsError` — `{ code, message, status, retryAfter? }`.

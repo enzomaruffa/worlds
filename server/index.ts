@@ -29,6 +29,7 @@ import { canView, readableSite, requireView, viewableSql, viewerParam } from "./
 import { handleAdminSites } from "./sharing";
 import { serveSdk } from "./sdkfile";
 import { handleOpen } from "./open";
+import { withOpenSockets, type OpenSocketData } from "./open/ws";
 
 await store.init();
 startStagingSweep();
@@ -381,13 +382,15 @@ async function api(req: Request, url: URL, site: string): Promise<Response> {
   throw new WorldsError("not_found", `no such endpoint: ${method} ${pathname}`);
 }
 
-const server = Bun.serve<SocketData, never>({
+const server = Bun.serve<SocketData | OpenSocketData, never>({
   port: config.port,
   // The largest body accepted (a full deploy bundle) plus its multipart framing.
   maxRequestBodySize: Math.max(LIMITS.deployBytes, LIMITS.assetChunkBytes) + 16 * 1024 * 1024,
   async fetch(req, srv) {
     // Host alone picks the handler, before anything reads a cookie or a header.
-    if (config.openHost && bareHost(req.headers.get("host") ?? "") === config.openHost) return handleOpen(req);
+    if (config.openHost && bareHost(req.headers.get("host") ?? "") === config.openHost) {
+      return handleOpen(req, { upgrade: (data) => srv.upgrade(req, { data }), peer: srv.requestIP(req)?.address ?? "" });
+    }
     try {
       const url = new URL(req.url);
       const site = siteFromRequest(req, url);
@@ -551,7 +554,7 @@ const server = Bun.serve<SocketData, never>({
       return jsonError(asWorldsError(e));
     }
   },
-  websocket,
+  websocket: withOpenSockets(websocket),
 });
 
 // Open documents snapshot on the way out so a restart replays nothing.

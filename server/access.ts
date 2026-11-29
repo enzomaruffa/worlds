@@ -4,6 +4,7 @@ import { WorldsError } from "./errors";
 import { SNAPSHOT_EMAIL } from "./auth";
 import { jsonArrayHas } from "./dialect";
 import type { Identity } from "./identity";
+import { openAccessChanged } from "./open/ws";
 
 // Who may see a site. Every surface that names, serves, lists or streams a site asks
 // canView, and a site someone cannot view answers like a site that does not exist.
@@ -109,4 +110,5 @@ export function onAccessChange(fn: AccessListener): void {
 export async function accessChanged(site: string): Promise<void> {
   cache.delete(site);
   for (const fn of listeners) await fn(site);
+  await openAccessChanged(site);
 }

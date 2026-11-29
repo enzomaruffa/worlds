@@ -4,7 +4,7 @@ import { config } from "./config";
 import { WorldsError } from "./errors";
 import { openSqlite } from "./sqlite";
 import { restoreSqlite, startSqliteSnapshots } from "./dbsnapshot";
-import { hoursAgo, isSqlite, jsonArg, jsonParam, NOW } from "./dialect";
+import { hoursAgo, isSqlite, jsonArg, jsonParam, LAST_EVENT_SEQ, NOW } from "./dialect";
 
 // sqlite: DATABASE_URL is a path (default: a file under WORLDS_DATA_DIR, so it rides
 // the same volume as sites and uploads). postgres: a DSN.
@@ -51,6 +51,8 @@ export async function initDb(): Promise<void> {
     if (isSqlite) await migrateSqlite();
     else await migratePostgres();
     await backfillOwnerEmails(config.ownerBackfill);
+    // A public site with no recorded exposure counts as exposed from now on.
+    await sql.unsafe(`UPDATE sites SET exposed_from_seq = ${LAST_EVENT_SEQ} WHERE visibility = 'public' AND exposed_from_seq IS NULL`);
     ready = true;
     console.log("db: ready");
     if (isSqlite) startSqliteSnapshots(sql, SQLITE_FILE);
@@ -89,6 +91,8 @@ async function migratePostgres(): Promise<void> {
   await sql`ALTER TABLE sites ADD COLUMN IF NOT EXISTS owner_email text`;
   await sql`ALTER TABLE sites ADD COLUMN IF NOT EXISTS contributor_emails jsonb NOT NULL DEFAULT '[]'`;
   await sql`ALTER TABLE sites ADD COLUMN IF NOT EXISTS visibility text NOT NULL DEFAULT 'members'`;
+  // The last event seq written before the open origin could read this site's collections.
+  await sql`ALTER TABLE sites ADD COLUMN IF NOT EXISTS exposed_from_seq bigint`;
   await sql`
     CREATE TABLE IF NOT EXISTS site_shares (
       site       text NOT NULL,
@@ -242,6 +246,7 @@ async function migrateSqlite(): Promise<void> {
   await addSqliteColumn("sites", "owner_email", "TEXT");
   await addSqliteColumn("sites", "contributor_emails", "TEXT NOT NULL DEFAULT '[]'");
   await addSqliteColumn("sites", "visibility", "TEXT NOT NULL DEFAULT 'members'");
+  await addSqliteColumn("sites", "exposed_from_seq", "INTEGER");
   await sql.unsafe(`
     CREATE TABLE IF NOT EXISTS site_shares (
       site       TEXT NOT NULL,

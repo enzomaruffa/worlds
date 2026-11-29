@@ -8,9 +8,11 @@ import { sql, dbReady } from "./db";
 import { upsertSite, siteUrl, publishSiteDoc, getSite, parseManifestMeta, setScreenshot, THUMBNAIL_MODES } from "./sites";
 import { allowDeploy } from "./ratelimit";
 import { postDeploy } from "./postdeploy";
-import { parseManifestPolicies } from "./policies";
+import { invalidatePolicies, parseManifestPolicies, sitePolicies, widenings, type SitePolicies } from "./policies";
 import { requireDeployer, requireSiteOwner } from "./ownership";
 import { accessChanged, canView } from "./access";
+import { jsonArg, jsonParam, LAST_EVENT_SEQ } from "./dialect";
+import { openRulesChanged } from "./open/ws";
 
 // Ownership: the first uploader owns a site; only the owner can overwrite it
 // (basic maintainer model). New sites are open to any allowed deployer.
@@ -59,9 +61,29 @@ async function walk(dir: string, base = ""): Promise<{ path: string; size: numbe
   return entries.flat();
 }
 
+// A manifest that opens a collection past the signed-in members only takes effect when
+// the owner asks for it from an owner token: a site page can deploy with the viewer's
+// cookie, and must not be able to publish its own data.
+async function guardWidening(site: string, policies: SitePolicies, who: Identity, allowWiden: boolean): Promise<boolean> {
+  invalidatePolicies(site);
+  const names = (await sql`
+    SELECT collection FROM documents WHERE site = ${site}
+    UNION SELECT collection FROM events WHERE site = ${site}`).map((r: { collection: string }) => r.collection);
+  const widened = widenings(await sitePolicies(site), policies, names);
+  if (!widened.length) return false;
+  if (who.via !== "token" || !allowWiden) {
+    const list = widened.map((w) => `"${w.collection}" (${[w.read && `read: ${w.read}`, w.write && `write: ${w.write}`].filter(Boolean).join(", ")})`);
+    throw new WorldsError(
+      "forbidden",
+      `this deploy widens ${list.join(", ")}; to allow it, deploy with an owner token and allow_widen=1 (worlds deploy --allow-widen)`,
+    );
+  }
+  return widened.some((w) => w.read);
+}
+
 // Shared tail: a populated `root` dir → atomic swap into production + records +
 // fire-and-forget universe worker. Used by both the tarball and file-map paths.
-async function finalizeDeploy(site: string, root: string, who: Identity): Promise<DeployResult> {
+async function finalizeDeploy(site: string, root: string, who: Identity, allowWiden = false): Promise<DeployResult> {
   const indexFile = Bun.file(join(root, "index.html"));
   if (!(await indexFile.exists())) {
     throw new WorldsError("invalid_request", "bundle must contain index.html at its root");
@@ -83,8 +105,18 @@ async function finalizeDeploy(site: string, root: string, who: Identity): Promis
   // The row lands before the files, so a new site is restricted from the first byte it serves.
   let created = false;
   if (dbReady()) {
+    if (await guardWidening(site, policies, who, allowWiden)) {
+      // With the policies in the same statement, the open origin never reads the new rule
+      // with the old exposure.
+      await sql.unsafe(
+        `UPDATE sites SET policies = ${jsonArg("$2")}, exposed_from_seq = ${LAST_EVENT_SEQ} WHERE name = $1`,
+        [site, jsonParam(policies)],
+      );
+      invalidatePolicies(site);
+    }
     created = (await upsertSite(site, who, { ...meta, policies })).created;
     if (created) await accessChanged(site);
+    await openRulesChanged(site);
   }
 
   await store.swapSite(site, root);
@@ -113,6 +145,7 @@ export async function handleDeploy(req: Request): Promise<Response> {
   });
   const site = String(form.get("site") ?? "");
   const bundle = form.get("bundle");
+  const allowWiden = form.get("allow_widen") === "1";
 
   validateSiteName(site);
   if (!(bundle instanceof Blob)) throw new WorldsError("invalid_request", "missing bundle (tar.gz)");
@@ -158,7 +191,7 @@ export async function handleDeploy(req: Request): Promise<Response> {
       if ((await lstat(only)).isDirectory()) root = only;
     }
 
-    return json(await finalizeDeploy(site, root, who));
+    return json(await finalizeDeploy(site, root, who, allowWiden));
   } finally {
     await rm(staged, { recursive: true, force: true }).catch(() => {});
   }
@@ -207,6 +240,7 @@ export async function handleDeployFolder(req: Request): Promise<Response> {
     throw new WorldsError("invalid_request", "expected multipart form data");
   });
   const site = String(form.get("site") ?? "");
+  const allowWiden = form.get("allow_widen") === "1";
   validateSiteName(site);
   await requireOwner(site, who);
   allowDeploy(site);
@@ -216,7 +250,7 @@ export async function handleDeployFolder(req: Request): Promise<Response> {
   try {
     let count = 0, total = 0;
     for (const [path, raw] of form.entries()) {
-      if (path === "site") continue;
+      if (path === "site" || path === "allow_widen") continue;
       const blob = raw as unknown as Blob;
       if (!blob || typeof blob.arrayBuffer !== "function") continue; // text field → skip; the rest are file Blobs
       if (path.startsWith("/") || path.split("/").includes("..")) throw new WorldsError("invalid_request", `unsafe path: ${path}`);
@@ -236,7 +270,7 @@ export async function handleDeployFolder(req: Request): Promise<Response> {
       const only = join(staged, top[0]!);
       if ((await lstat(only)).isDirectory()) root = only;
     }
-    return json(await finalizeDeploy(site, root, who));
+    return json(await finalizeDeploy(site, root, who, allowWiden));
   } finally {
     await rm(staged, { recursive: true, force: true }).catch(() => {});
   }

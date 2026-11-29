@@ -5,6 +5,7 @@ import { requireOwnerToken } from "./identity";
 import { requireSiteOwner } from "./ownership";
 import { getViewableSiteOr404, publishSiteDoc, unpublishSiteDoc } from "./sites";
 import { accessChanged, VISIBILITIES, type Visibility } from "./access";
+import { LAST_EVENT_SEQ } from "./dialect";
 
 // The owner's controls over who may view a site. Bearer-only: a site page shares the
 // platform origin and the viewer's cookie, so it must never be able to widen its own audience.
@@ -23,7 +24,9 @@ async function accessOf(site: string, visibility: Visibility) {
 }
 
 export async function setVisibility(site: string, from: Visibility, to: Visibility): Promise<void> {
-  await sql`UPDATE sites SET visibility = ${to} WHERE name = ${site}`;
+  // One statement, so the open origin never sees the site public with an older exposure.
+  if (to === "public") await sql.unsafe(`UPDATE sites SET visibility = 'public', exposed_from_seq = ${LAST_EVENT_SEQ} WHERE name = $1`, [site]);
+  else await sql`UPDATE sites SET visibility = ${to} WHERE name = ${site}`;
   await accessChanged(site);
   if (to === "restricted") await unpublishSiteDoc(site);
   else if (from === "restricted") await publishSiteDoc(site, true);

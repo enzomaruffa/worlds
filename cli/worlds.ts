@@ -89,7 +89,7 @@ async function cmdInit(name?: string): Promise<void> {
   console.log(`✓ scaffolded ${site} — run \`worlds deploy\`${name ? ` from ${name}/` : ""}`);
 }
 
-async function cmdDeploy(siteArg?: string): Promise<void> {
+async function cmdDeploy(siteArg?: string, allowWiden = false): Promise<void> {
   const dir = process.cwd();
   if (!(await Bun.file(join(dir, "index.html")).exists())) fail("no index.html here — run `worlds init` first");
   const site = siteArg ?? siteNameFromCwd(dir);
@@ -101,6 +101,7 @@ async function cmdDeploy(siteArg?: string): Promise<void> {
   try {
     const form = new FormData();
     form.set("site", site);
+    if (allowWiden) form.set("allow_widen", "1");
     form.set("bundle", new Blob([await Bun.file(tarPath).arrayBuffer()]), "bundle.tgz");
     const out = await api("POST", "/api/v1/deploy", form);
     console.log(`✓ live at ${out.url}  (${out.files} files, ${Math.round(Number(out.bytes) / 1024)}KB)`);
@@ -354,7 +355,11 @@ async function cmdShare(site?: string, sub?: string, email?: string): Promise<vo
 const [cmd, arg, flag, extra] = process.argv.slice(2);
 switch (cmd) {
   case "init": await cmdInit(arg); break;
-  case "deploy": await cmdDeploy(arg); break;
+  case "deploy": {
+    const args = process.argv.slice(3);
+    await cmdDeploy(args.find((a) => !a.startsWith("--")), args.includes("--allow-widen"));
+    break;
+  }
   case "delete": await cmdDelete(arg, flag); break;
   case "list": await cmdList(); break;
   case "open": await cmdOpen(arg); break;
@@ -368,6 +373,8 @@ switch (cmd) {
 
   worlds init [name]     scaffold an index.html (+ .world.json)
   worlds deploy [site]   tar the folder, ship it (defaults to folder name)
+         --allow-widen   accept .world.json rules that open collections wider (read: public,
+                         write: token|anonymous); needs an owner token (worlds login --token)
   worlds open [site]     open the site in a browser
   worlds list            all worlds
   worlds delete <site> --yes   remove a site you own — files, uploads, data, documents
