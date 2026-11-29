@@ -41,7 +41,7 @@ export async function universe(): Promise<Response> {
   const sites = await listSites({ limit: 100 });
   const items = sites.map(universeEntry);
   await overlayCreators(items);
-  return json({ items, next_cursor: null }, { headers: { "cache-control": "max-age=30" } });
+  return json({ items, next_cursor: null }, { headers: { "cache-control": "private, max-age=30" } });
 }
 
 export async function creator(handle: string): Promise<Response> {

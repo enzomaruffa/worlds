@@ -1,6 +1,7 @@
 import { LIMITS } from "./config";
 import { WorldsError, json } from "./errors";
 import { store } from "./blobstore";
+import { serveStored } from "./serve";
 import { identityFrom, requireCsrf } from "./identity";
 
 const UPLOAD_NAME = /^[\w][\w. -]{0,127}$/;
@@ -48,17 +49,17 @@ export async function deleteUpload(req: Request, site: string, name: string): Pr
   return json({ deleted, name });
 }
 
-export async function serveUpload(site: string, name: string): Promise<Response> {
+export async function serveUpload(req: Request, site: string, name: string): Promise<Response> {
   const decoded = decodeName(name);
   const st = await store.readUpload(site, decoded);
   if (!st) throw new WorldsError("not_found", "no such upload");
-  return new Response(st.body, {
-    headers: {
-      "cache-control": "max-age=60, stale-while-revalidate=600",
+  return serveStored(req, st, {
+    cacheControl: "private, max-age=60",
+    contentType: contentType(decoded),
+    extraHeaders: {
       // /u/ answers on every host, the apex (which serves the deploy + profile UI)
       // included, so markup here would run as same-origin script on the platform
       // itself. Uploads are user data — served as bytes, never as an active document.
-      "content-type": contentType(decoded),
       "content-disposition": ACTIVE.test(decoded) ? "attachment" : "inline",
       "x-content-type-options": "nosniff",
     },

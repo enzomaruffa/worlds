@@ -31,5 +31,7 @@ Your site will work in five years without a rebuild. That's the whole deal.
 
 ## Caching
 
-Site HTML is `no-cache` with ETags (an overwrite-deploy shows up on the next refresh).
-Assets get `max-age=60, stale-while-revalidate=600`. `db`/`me`/`ai` responses are never cached.
+Everything a site serves is `private`, so only the viewer's browser caches it, never a shared proxy.
+Site HTML is `no-cache` and site code (`.js`, `.css`, `.json`, …) is `no-store`, so an overwrite-deploy shows up on the next refresh.
+Media gets `max-age=3600` (`max-age=86400` under `/vendor/`) and uploads get `max-age=60`.
+Files and uploads answer `Range` requests, so a big download can be resumed. `db`/`me`/`ai` responses are never cached.
