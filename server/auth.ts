@@ -258,21 +258,28 @@ function signinPage(rd: string): Response {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
   :root { color-scheme: dark }
-  body { margin:0; min-height:100vh; display:grid; place-items:center; background:#09090b; color:#e4e4e7;
-         font:16px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif }
-  .card { text-align:center; padding:40px 32px; border:1px solid #27272a; border-radius:16px; background:#0c0c0f;
-          box-shadow:0 20px 60px rgba(0,0,0,.5); max-width:340px }
-  h1 { margin:0 0 4px; font-size:28px; letter-spacing:-.02em; background:linear-gradient(90deg,#fbbf24,#f59e0b);
-       -webkit-background-clip:text; background-clip:text; color:transparent }
-  p { margin:0 0 24px; color:#a1a1aa; font-size:14px }
+  * { box-sizing: border-box }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; padding:24px 16px; color:#eceef5;
+         font:16px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+         background:radial-gradient(1px 1px at 22px 38px,#fff9,transparent),radial-gradient(1px 1px at 148px 92px,#fff6,transparent),
+           radial-gradient(1.5px 1.5px at 96px 176px,#fffa,transparent),radial-gradient(1px 1px at 214px 222px,#fff5,transparent),
+           radial-gradient(900px 520px at 85% -10%,#e5a00d1c,transparent 70%),radial-gradient(800px 600px at -10% 10%,#6d5dfc17,transparent 70%),#07080d;
+         background-size:290px 290px,290px 290px,290px 290px,290px 290px,auto,auto }
+  .card { width:min(360px,100%); text-align:center; padding:40px 28px 32px; border:1px solid #363c52;
+          background:linear-gradient(135deg,transparent 12.7px,#363c52 12.7px,#363c52 13.9px,transparent 13.9px),linear-gradient(315deg,transparent 12.7px,#363c52 12.7px,#363c52 13.9px,transparent 13.9px),#0f1119;
+          clip-path:polygon(18px 0,100% 0,100% calc(100% - 18px),calc(100% - 18px) 100%,0 100%,0 18px) }
+  .mark { display:block; width:44px; height:44px; margin:0 auto 14px; color:#e5a00d }
+  h1 { margin:0 0 6px; font-size:30px; line-height:1.1; letter-spacing:-.03em; color:#e5a00d }
+  p { margin:0 0 26px; color:#a9afc2; font-size:14px }
   #btn { display:flex; justify-content:center; min-height:44px }
   #err { margin-top:16px; color:#f87171; font-size:13px; min-height:1em }
 </style></head><body>
 <div class="card">
+  <svg class="mark" viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="6.2" fill="currentColor"/><ellipse cx="13" cy="13" rx="11.6" ry="4" transform="rotate(-24 13 13)" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
   <h1>Worlds</h1>
   <p>Sign in with Google to continue</p>
   <div id="g_id_onload" data-client_id="${cid}" data-callback="onCred" data-auto_prompt="true"></div>
-  <div id="btn" class="g_id_signin" data-type="standard" data-theme="outline" data-size="large" data-shape="pill" data-text="signin_with" data-logo_alignment="center" data-width="280"></div>
+  <div id="btn" class="g_id_signin" data-type="standard" data-theme="outline" data-size="large" data-shape="rectangular" data-text="signin_with" data-logo_alignment="center" data-width="280"></div>
   <div id="err"></div>
 </div>
 <script>

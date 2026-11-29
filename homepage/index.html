@@ -3,139 +3,114 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="theme-color" content="#07080d" />
 <title>worlds</title>
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+<link rel="preload" href="/fonts/space-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="/home.css" />
 <style>
-  :root {
-    --bg:#0b0b0d; --elev:#161618; --elev2:#1d1d20; --ink:#e7e7ea; --soft:#a1a1aa; --mute:#71717a;
-    --gold:#e5a00d; --rule:#26262a; --disp:"Space Grotesk", system-ui, sans-serif;
-    --games:#f0abfc; --work:#93c5fd; --tools:#fcd34d; --experiments:#5eead4; --misc:#cbd5e1;
+  .hero { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: var(--s6); margin: 10px 0 38px; }
+  .hero h1 { font: 700 clamp(38px, 5.6vw, 64px)/1 var(--disp); letter-spacing: -.035em; margin: 0 0 18px; max-width: 12ch; text-wrap: balance; }
+  .hero p { color: var(--soft); margin: 0; max-width: 56ch; font-size: 16px; }
+
+  .orrery { position: relative; width: 248px; aspect-ratio: 1; margin-right: 12px; }
+  .orrery > * { position: absolute; inset: 0; margin: auto; border-radius: 50%; }
+  .orrery .sun { width: 30px; height: 30px; background: radial-gradient(circle at 35% 35%, #ffe4a3, var(--gold) 55%, #9a6500);
+    box-shadow: 0 0 34px 6px #e5a00d55, 0 0 90px 20px #e5a00d1f; }
+  .orrery .ring { border: 1px solid #ffffff14; animation: spin var(--t) linear infinite; }
+  .orrery .ring i { position: absolute; top: 50%; left: -5px; width: 10px; height: 10px; margin-top: -5px; border-radius: 50%;
+    background: var(--c); box-shadow: 0 0 12px var(--c); }
+  .orrery .r1 { width: 46%; height: 46%; --t: 26s; --c: #5eead4; animation-delay: -9s; }
+  .orrery .r2 { width: 72%; height: 72%; --t: 44s; --c: #f0abfc; animation-direction: reverse; animation-delay: -30s; border-style: dashed; }
+  .orrery .r3 { width: 100%; height: 100%; --t: 80s; --c: #93c5fd; animation-delay: -52s; }
+  .orrery .r3 i { width: 14px; height: 14px; margin-top: -7px; left: -7px; }
+  @keyframes spin { to { rotate: 360deg; } }
+
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: stretch; margin-bottom: 24px; }
+  .field { --cut: 9px; flex: 1 1 280px; display: flex; align-items: center; gap: 10px; padding: 0 14px; color: var(--mute); cursor: text; }
+  .field input { flex: 1; min-width: 0; background: transparent; border: 0; outline: none; color: var(--ink); padding: 11px 0; font-size: 14px; }
+  .field input::placeholder { color: var(--mute); }
+
+  .rail { --cut: 9px; --fill: var(--line); position: relative; display: flex; gap: 1px; }
+  .rail::after { content: ""; position: absolute; inset: -1px; pointer-events: none; background: var(--bevel-tl), var(--bevel-br); }
+  .chip { display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 0; background: var(--surface); color: var(--soft);
+    font: 600 var(--t-s)/1 var(--disp); padding: 0 14px; min-height: 40px; cursor: pointer; outline: none; transition: color .15s, background-color .15s, box-shadow .15s; }
+  .chip i { width: 6px; height: 6px; rotate: 45deg; background: var(--c); opacity: .55; transition: opacity .15s, box-shadow .15s; }
+  .chip:hover { color: var(--ink); background: var(--surface-2); }
+  .chip:hover i { opacity: 1; }
+  .chip.on { color: var(--ink); background: var(--surface-2); box-shadow: inset 0 -2px 0 var(--c); }
+  .chip.on i { opacity: 1; box-shadow: 0 0 8px var(--c); }
+  .chip:focus-visible { box-shadow: inset 0 0 0 2px var(--gold); color: var(--ink); }
+
+  select.sort { --cut: 9px; appearance: none; -webkit-appearance: none; cursor: pointer; outline: none;
+    font: 600 var(--t-s)/1 var(--disp); color: var(--soft); padding: 0 36px 0 14px; min-height: 40px;
+    background: var(--bevel-tl) border-box, var(--bevel-br) border-box,
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237d849a' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 12px center / 14px,
+      var(--fill); }
+  select.sort:hover { --edge: var(--line-2); color: var(--ink); }
+
+  #drop { display: flex; flex-direction: column; align-items: center; gap: 8px; border: 1.5px dashed var(--line-2); padding: 26px 20px;
+    text-align: center; color: var(--soft); cursor: pointer; font-size: var(--t-s); outline: none;
+    background: repeating-linear-gradient(135deg, transparent 0 10px, #ffffff04 10px 20px); transition: border-color .15s, background-color .15s, color .15s; }
+  #drop svg.i { width: 26px; height: 26px; color: var(--mute); transition: color .15s, transform .25s var(--ease); }
+  #drop u { color: var(--gold-hi); text-underline-offset: 3px; }
+  #drop:hover, #drop:focus-visible { border-color: var(--gold); color: var(--ink); }
+  #drop.over { border-color: var(--gold); background-color: #e5a00d14; color: var(--ink); }
+  #drop.over svg.i, #drop:hover svg.i { color: var(--gold); transform: translateY(-2px); }
+  #dPicked { font: 600 var(--t-s) var(--disp); color: var(--soft); }
+
+  @media (max-width: 860px) { .orrery { display: none; } .hero { grid-template-columns: 1fr; } }
+  @media (max-width: 640px) {
+    .hero { margin: 4px 0 26px; }
+    .hero h1 { font-size: 38px; margin-bottom: 12px; }
+    .hero p { font-size: 15px; }
+    .field { flex-basis: 100%; }
+    .rail { display: grid; grid-template-columns: repeat(3, 1fr); width: 100%; }
+    select.sort { flex: 1; }
   }
-  * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 system-ui, sans-serif; min-height:100vh; }
-  a { color:inherit; text-decoration:none; }
-
-  header { display:flex; align-items:center; gap:14px; padding:14px 22px; border-bottom:1px solid var(--rule);
-    position:sticky; top:0; background:rgba(11,11,13,.82); backdrop-filter:blur(10px); z-index:5; }
-  .brand { font:700 19px var(--disp); letter-spacing:.02em; display:flex; align-items:baseline; gap:10px; }
-  .brand b { color:var(--gold); }
-  .brand .tag { font:400 12px ui-monospace,monospace; color:var(--mute); }
-  header nav { margin-left:auto; display:flex; gap:8px; align-items:center; }
-  header a.btn, header button { font:600 12.5px var(--disp); color:var(--soft); background:var(--elev); border:1px solid var(--rule);
-    border-radius:999px; padding:7px 15px; cursor:pointer; transition:.15s; display:inline-flex; align-items:center; gap:6px; }
-  header a.btn:hover, header button:hover { color:var(--ink); border-color:#3f3f46; }
-  header a.pilot { color:#101012; background:var(--gold); border-color:var(--gold); }
-  header a.pilot:hover { color:#101012; filter:brightness(1.08); }
-
-  main { max-width:1180px; margin:0 auto; padding:30px 22px 80px; }
-  .hero { margin:8px 0 26px; }
-  .hero h1 { font:700 34px/1.1 var(--disp); margin:0 0 8px; letter-spacing:-.01em; }
-  .hero p { color:var(--soft); margin:0; max-width:62ch; }
-  .hero code { font:13px ui-monospace,monospace; background:var(--elev); border:1px solid var(--rule); border-radius:6px; padding:1px 7px; color:var(--gold); }
-
-  .toolbar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:22px; }
-  .toolbar input { flex:1; min-width:220px; background:var(--elev); border:1px solid var(--rule); border-radius:10px;
-    color:var(--ink); padding:11px 15px; font-size:14px; outline:none; }
-  .toolbar input:focus { border-color:var(--gold); }
-  .chips { display:flex; gap:6px; flex-wrap:wrap; }
-  .chip { font:600 12px var(--disp); color:var(--soft); background:var(--elev); border:1px solid var(--rule);
-    border-radius:999px; padding:6px 13px; cursor:pointer; transition:.12s; }
-  .chip.on { color:#101012; background:var(--ink); border-color:var(--ink); }
-  select.sort { font:600 12px var(--disp); color:var(--soft); background:var(--elev); border:1px solid var(--rule);
-    border-radius:999px; padding:7px 13px; cursor:pointer; outline:none; }
-
-  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(280px,1fr)); gap:16px; }
-  .card { background:var(--elev); border:1px solid var(--rule); border-radius:14px; overflow:hidden; display:flex; flex-direction:column;
-    transition:transform .14s, border-color .14s, box-shadow .14s; }
-  .card:hover { transform:translateY(-3px); border-color:#3f3f46; box-shadow:0 12px 30px rgba(0,0,0,.35); }
-  .thumb { height:128px; position:relative; display:flex; align-items:center; justify-content:center; overflow:hidden; }
-  .thumb img { width:100%; height:100%; object-fit:cover; }
-  .thumb .mono { font:700 40px var(--disp); color:rgba(255,255,255,.92); text-shadow:0 2px 14px rgba(0,0,0,.35); }
-  .thumb .cat { position:absolute; top:10px; left:10px; font:600 10px var(--disp); letter-spacing:.08em; text-transform:uppercase;
-    padding:3px 9px; border-radius:999px; background:rgba(0,0,0,.45); backdrop-filter:blur(4px); }
-  .thumb .fresh { position:absolute; top:10px; right:10px; font:600 10px var(--disp); color:#101012; background:var(--gold);
-    padding:3px 9px; border-radius:999px; }
-  .body { padding:13px 15px 15px; display:flex; flex-direction:column; gap:8px; flex:1; }
-  .body .name { font:700 16px var(--disp); letter-spacing:-.01em; }
-  .body .desc { color:var(--soft); font-size:13px; line-height:1.5; flex:1;
-    display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
-  .tags { display:flex; flex-wrap:wrap; gap:5px; }
-  .tag { font:500 11px var(--disp); color:var(--mute); background:rgba(255,255,255,.04); border:1px solid var(--rule);
-    border-radius:999px; padding:2px 8px; cursor:pointer; }
-  .tag:hover { color:var(--ink); border-color:var(--soft); }
-  .meta { display:flex; align-items:center; gap:8px; color:var(--mute); font-size:12px; border-top:1px solid var(--rule); padding-top:10px; }
-  .meta img { width:20px; height:20px; border-radius:50%; border:1px solid var(--rule); }
-  .meta .by { color:var(--soft); }
-  .meta .spacer { margin-left:auto; }
-  .meta .visits { color:var(--soft); }
-  .meta .del { margin-left:6px; border:1px solid var(--rule); background:transparent; color:var(--mute); border-radius:6px; padding:1px 7px; cursor:pointer; font:600 11px var(--disp); }
-  .meta .del:hover { color:#f87171; border-color:#f87171; }
-  .meta .prof { cursor:pointer; }
-  .meta .by.prof:hover { color:var(--gold); }
-  .meta img.prof:hover { border-color:var(--gold); }
-  .empty { color:var(--mute); text-align:center; padding:80px 0; }
-  .empty code { color:var(--gold); }
-
-  /* profile settings */
-  #scrim { position:fixed; inset:0; background:rgba(0,0,0,.6); display:none; align-items:center; justify-content:center; z-index:20; }
-  #scrim.on { display:flex; }
-  #settings { width:min(420px,92vw); background:var(--elev); border:1px solid var(--rule); border-radius:16px; padding:24px; }
-  #settings h2 { margin:0 0 4px; font:700 17px var(--disp); }
-  #settings .sub { color:var(--mute); font-size:12px; margin-bottom:16px; }
-  #settings label { display:block; font:600 11px var(--disp); color:var(--mute); text-transform:uppercase; letter-spacing:.08em; margin:14px 0 5px; }
-  #settings input[type=text] { width:100%; background:var(--bg); border:1px solid var(--rule); border-radius:9px; color:var(--ink); padding:10px 13px; font-size:14px; outline:none; }
-  #settings input:focus { border-color:var(--gold); }
-  #settings .avatarRow { display:flex; gap:12px; align-items:center; }
-  #settings .avatarRow img { width:52px; height:52px; border-radius:50%; border:1px solid var(--rule); object-fit:cover; }
-  #settings .hint { color:var(--mute); font-size:11px; margin-top:4px; }
-  #settings .err { color:#f87171; font-size:12px; min-height:1em; margin-top:10px; }
-  #settings .actions { display:flex; gap:8px; justify-content:flex-end; margin-top:18px; }
-  #settings button { font:600 13px var(--disp); border-radius:9px; padding:9px 17px; cursor:pointer; border:1px solid var(--rule); background:var(--bg); color:var(--soft); }
-  #settings button.save { background:var(--gold); color:#101012; border-color:var(--gold); }
-  /* deploy modal */
-  #dscrim { position:fixed; inset:0; background:rgba(0,0,0,.6); display:none; align-items:center; justify-content:center; z-index:20; }
-  #dscrim.on { display:flex; }
-  #deploy { width:min(460px,92vw); background:var(--elev); border:1px solid var(--rule); border-radius:16px; padding:24px; }
-  #deploy h2 { margin:0 0 4px; font:700 17px var(--disp); }
-  #deploy .sub { color:var(--mute); font-size:12px; margin-bottom:16px; }
-  #deploy label { display:block; font:600 11px var(--disp); color:var(--mute); text-transform:uppercase; letter-spacing:.08em; margin:14px 0 5px; }
-  #deploy input[type=text] { width:100%; background:var(--bg); border:1px solid var(--rule); border-radius:9px; color:var(--ink); padding:10px 13px; font-size:14px; outline:none; }
-  #deploy input:focus { border-color:var(--gold); }
-  #drop { border:1.5px dashed var(--rule); border-radius:12px; padding:24px; text-align:center; color:var(--mute); cursor:pointer; font-size:13px; transition:border-color .1s, background .1s; }
-  #drop u { color:var(--gold); }
-  #drop.over { border-color:var(--gold); background:rgba(245,158,11,.08); color:var(--ink); }
-  #deploy .hint { color:var(--mute); font-size:11px; margin-top:6px; }
-  #deploy .err { font-size:12px; min-height:1em; margin-top:10px; color:#f87171; }
-  #deploy .err.ok { color:#34d399; }
-  #deploy .actions { display:flex; gap:8px; justify-content:flex-end; margin-top:18px; }
-  #deploy button { font:600 13px var(--disp); border-radius:9px; padding:9px 17px; cursor:pointer; border:1px solid var(--rule); background:var(--bg); color:var(--soft); }
-  #deploy button.save { background:var(--gold); color:#101012; border-color:var(--gold); }
-  #deploy button:disabled { opacity:.5; cursor:default; }
 </style>
 </head>
 <body>
-<header>
-  <div class="brand"><b>worlds</b> <span class="tag" id="count"></span></div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-logo" viewBox="0 0 26 26"><circle cx="13" cy="13" r="6.2" fill="currentColor"/><ellipse cx="13" cy="13" rx="11.6" ry="4" transform="rotate(-24 13 13)" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  <symbol id="i-orbit" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><ellipse cx="12" cy="12" rx="10.5" ry="4" transform="rotate(-25 12 12)"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="1"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+</svg>
+<header class="top">
+  <div class="brand">
+    <a class="mark" href="/"><svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg>worlds</a>
+    <span class="aside lg" id="count"></span>
+  </div>
   <nav>
-    <a class="btn pilot" id="pilot" href="#">🚀 explore the universe</a>
-    <a class="btn" id="bDeploy" href="#">✦ deploy a world</a>
-    <a class="btn" href="/docs">docs</a>
-    <button id="bSettings" title="your profile">⚙</button>
+    <a class="btn cut primary" id="pilot" href="#" aria-label="explore the universe"><svg class="i" aria-hidden="true"><use href="#i-orbit"/></svg><span class="lg">explore the universe</span></a>
+    <a class="btn cut" id="bDeploy" href="#"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg><span>deploy<span class="lg"> a world</span></span></a>
+    <a class="btn cut ghost" href="/docs">docs</a>
+    <button class="btn cut icon" id="bSettings" title="your profile" aria-label="your profile"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg></button>
   </nav>
 </header>
 
 <main>
-  <div class="hero">
-    <h1>every world your team ships</h1>
-    <p>Drop a folder, get a live site with a database, AI, uploads and realtime built in. Deploy with <code>worlds deploy</code>, drag-and-drop, or ask Claude.</p>
-  </div>
+  <section class="hero">
+    <div>
+      <h1>every world your team ships</h1>
+      <p>Drop a folder, get a live site with a database, AI, uploads and realtime built in. Deploy with <code>worlds deploy</code>, drag-and-drop, or ask Claude.</p>
+    </div>
+    <div class="orrery" aria-hidden="true">
+      <span class="ring r3"><i></i></span><span class="ring r2"><i></i></span><span class="ring r1"><i></i></span><span class="sun"></span>
+    </div>
+  </section>
 
   <div class="toolbar">
-    <input id="q" placeholder="search worlds, creators, descriptions, #tags…" autocomplete="off" />
-    <div class="chips" id="chips"></div>
-    <select class="sort" id="sort">
+    <label class="field cut"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input id="q" placeholder="search worlds, creators, descriptions, #tags…" autocomplete="off" aria-label="search worlds" /></label>
+    <div class="rail cut" id="chips" role="group" aria-label="filter by category"></div>
+    <select class="sort cut" id="sort" aria-label="sort worlds">
       <option value="recent">recently updated</option>
       <option value="popular">most visited</option>
       <option value="name">name</option>
@@ -143,19 +118,19 @@
   </div>
 
   <div class="grid" id="grid"></div>
-  <div class="empty" id="empty" hidden>nothing here yet — <code>worlds deploy</code> the first one.</div>
+  <div class="state" id="empty" hidden><div class="lonely" aria-hidden="true"></div><div class="big">nothing here yet</div><div><code>worlds deploy</code> the first one.</div></div>
 </main>
 
-<div id="scrim">
-  <div id="settings">
-    <h2>your profile</h2>
+<div id="scrim" class="scrim">
+  <div id="settings" class="panel cut" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <h2 id="settingsTitle">your profile</h2>
     <div class="sub">visible across Worlds — on your worlds and the universe.</div>
-    <label>handle</label>
-    <input type="text" id="sHandle" placeholder="your-handle" autocomplete="off" />
+    <label for="sHandle">handle</label>
+    <input type="text" id="sHandle" class="cut" placeholder="your-handle" autocomplete="off" />
     <div class="hint">your URL: <code>/@<span id="sHandlePreview">handle</span></code> · a–z, 0–9, dashes. Your email handle keeps redirecting here.</div>
-    <label>display name</label>
-    <input type="text" id="sName" placeholder="Your Name" autocomplete="off" />
-    <label>avatar</label>
+    <label for="sName">display name</label>
+    <input type="text" id="sName" class="cut" placeholder="Your Name" autocomplete="off" />
+    <label for="sFile">avatar</label>
     <div class="avatarRow">
       <img id="sAvatar" alt="" />
       <div>
@@ -163,29 +138,29 @@
         <div class="hint">upload an image, or it stays your identicon.</div>
       </div>
     </div>
-    <div class="err" id="sErr"></div>
+    <div class="err" id="sErr" role="status"></div>
     <div class="actions">
-      <button id="sCancel">cancel</button>
-      <button class="save" id="sSave">save</button>
+      <button class="btn cut ghost" id="sCancel">cancel</button>
+      <button class="btn cut primary save" id="sSave">save</button>
     </div>
   </div>
 </div>
 
-<div id="dscrim">
-  <div id="deploy">
-    <h2>deploy a world</h2>
+<div id="dscrim" class="scrim">
+  <div id="deploy" class="panel cut" role="dialog" aria-modal="true" aria-labelledby="deployTitle">
+    <h2 id="deployTitle">deploy a world</h2>
     <div class="sub">Drop a folder with an <code>index.html</code> — it goes live at <code>&lt;name&gt;.worlds…</code> instantly. No CLI, no tarball. Assets (images, models) included.</div>
-    <div id="drop">📁 drop a folder here, or <u>browse</u>
+    <div id="drop" role="button" tabindex="0" aria-label="pick a folder to deploy"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg><span>drop a folder here, or <u>browse</u></span>
       <input type="file" id="dFiles" webkitdirectory directory multiple hidden />
     </div>
     <div class="hint" id="dPicked"></div>
-    <label>site name</label>
-    <input type="text" id="dName" placeholder="my-game" autocomplete="off" />
-    <div class="hint">a–z, 0–9, dashes. Re-deploying a name you own overwrites it.</div>
-    <div class="err" id="dErr"></div>
+    <label for="dName">site name</label>
+    <input type="text" id="dName" class="cut" placeholder="my-game" autocomplete="off" />
+    <div class="hint">a–z, 0–9, dashes. Re-deploying a name you own overwrites it. A new world starts restricted to you; open it up with <code>worlds visibility</code>.</div>
+    <div class="err" id="dErr" role="status"></div>
     <div class="actions">
-      <button id="dCancel">cancel</button>
-      <button class="save" id="dDeploy" disabled>deploy</button>
+      <button class="btn cut ghost" id="dCancel">cancel</button>
+      <button class="btn cut primary save" id="dDeploy" disabled>deploy</button>
     </div>
   </div>
 </div>
@@ -209,7 +184,7 @@
       }
     } catch (_) { /* keep the fallback list */ }
     chips.innerHTML = ["all", ...Object.keys(CAT_COLORS)]
-      .map((c) => `<button class="chip${c === cat ? " on" : ""}" data-cat="${c}">${c}</button>`).join("");
+      .map((c) => `<button class="chip${c === cat ? " on" : ""}" data-cat="${c}" aria-pressed="${c === cat}" style="--c:${c === "all" ? "var(--gold)" : CAT_COLORS[c]}"><i></i>${c}</button>`).join("");
   }
 
   async function load() {
@@ -242,7 +217,10 @@
   chips.addEventListener("click", (e) => {
     const b = e.target.closest(".chip"); if (!b) return;
     cat = b.dataset.cat;
-    for (const el of chips.children) el.classList.toggle("on", el.dataset.cat === cat);
+    for (const el of chips.children) {
+      el.classList.toggle("on", el.dataset.cat === cat);
+      el.setAttribute("aria-pressed", el.dataset.cat === cat);
+    }
     render();
   });
 
@@ -290,29 +268,53 @@
     location.href = "/@" + pf.dataset.h;
   });
 
+  const icon = (id) => `<svg class="i" aria-hidden="true"><use href="#i-${id}"/></svg>`;
+  const VIS = {
+    public: ["globe", "public", "public: anyone with the link can open it, signed in or not"],
+    restricted: ["lock", "restricted", "restricted: only the owner and the people it's shared with"],
+  };
+  function visBadge(s, mine) {
+    const v = VIS[s.visibility];
+    if (!v) return "";
+    const tip = v[2] + (mine ? " · change it with worlds visibility" : "");
+    return `<span class="vis ${s.visibility}" title="${esc(tip)}">${icon(v[0])}${v[1]}</span>`;
+  }
+
+  // A planet drawn from the site name, so a world without a picture still has its own face.
+  function planet(name) {
+    let h = 2166136261;
+    for (let i = 0; i < name.length; i++) { h ^= name.charCodeAt(i); h = Math.imul(h, 16777619); }
+    h >>>= 0;
+    const size = 64 + (h % 44), x = 36 + ((h >>> 6) % 30), y = 50 + ((h >>> 12) % 18), tilt = ((h >>> 18) % 60) - 30;
+    const kind = ["ringed", "banded", ""][h % 3];
+    const moon = (h >>> 4) % 2
+      ? `<span class="orb moon" style="--s:${Math.round(size * 0.2)}px;--x:${x + 24}%;--y:${y - 26}%"></span>` : "";
+    return `<span class="orb ${kind}" style="--s:${size}px;--x:${x}%;--y:${y}%;--r:${tilt}deg"></span>${moon}`;
+  }
+
   function card(s) {
     const color = CAT_COLORS[s.category] || CAT_COLORS.misc;
     const recent = s.updated_at && Date.now() - new Date(s.updated_at).getTime() < 7 * 864e5;
+    const mine = me && s.creator.handle === me.handle;
     const thumb = s.screenshot_url
       ? `<img src="${esc(s.screenshot_url)}" alt="" loading="lazy" />`
-      : `<span class="mono">${esc(s.name[0] || "?").toUpperCase()}</span>`;
-    const grad = `radial-gradient(120% 120% at 30% 20%, ${color}33, transparent 60%), linear-gradient(135deg, #1d1d20, #101012)`;
-    return `<a class="card" href="${esc(s.url)}">
-      <div class="thumb" style="background:${grad}">
+      : planet(s.name);
+    return `<a class="card cut" href="${esc(s.url)}" style="--c:${color}">
+      <div class="thumb">
         ${thumb}
-        <span class="cat" style="color:${color}">${esc(s.category || "misc")}</span>
-        ${recent ? '<span class="fresh">new</span>' : ""}
+        <span class="tagline cat cut"><i></i>${esc(s.category || "misc")}</span>
+        ${recent ? '<span class="tagline flag cut">new</span>' : ""}
       </div>
       <div class="body">
-        <div class="name">${esc(s.name)}</div>
-        <div class="desc">${esc(s.description || "no description yet")}</div>
+        <div class="title"><span class="name">${esc(s.name)}</span>${visBadge(s, mine)}</div>
+        <div class="desc${s.description ? "" : " none"}">${esc(s.description || "no description yet")}</div>
         ${(s.tags || []).length ? `<div class="tags">${s.tags.map((t) => `<span class="tag" data-tag="${esc(t)}">#${esc(t)}</span>`).join("")}</div>` : ""}
         <div class="meta">
           <img class="prof" data-h="${esc(s.creator.handle)}" src="${esc(s.creator.avatar_url || "")}" alt="" />
           <span class="by prof" data-h="${esc(s.creator.handle)}">@${esc(s.creator.handle)}</span>
           <span class="spacer"></span>
-          <span class="visits">▲ ${s.visits_30d ?? 0}</span>
-          ${me && s.creator.handle === me.handle ? `<button class="del" data-site="${esc(s.name)}" title="delete this world">✕</button>` : ""}
+          <span class="visits" title="visits in the last 30 days">${icon("eye")}${s.visits_30d ?? 0}</span>
+          ${mine ? `<button class="del cut" data-site="${esc(s.name)}" title="delete this world" aria-label="delete ${esc(s.name)}">${icon("x")}</button>` : ""}
         </div>
       </div>
     </a>`;
@@ -385,6 +387,7 @@
   document.getElementById("dCancel").onclick = () => dscrim.classList.remove("on");
   dscrim.addEventListener("click", (e) => { if (e.target === dscrim) dscrim.classList.remove("on"); });
   drop.onclick = () => dFiles.click();
+  drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); dFiles.click(); } });
   function setPicked(list) {
     picked = list;
     const top = (picked[0]?.path || "").split("/")[0];

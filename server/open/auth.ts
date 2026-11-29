@@ -175,11 +175,12 @@ const NO_STORE = { "cache-control": "no-store" };
 
 const SIGN_IN_PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Sign in</title>
-<meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem">
-<h1 style="font-size:1.25rem">Sign-in didn't go through</h1>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>:root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px 16px;box-sizing:border-box;background:#07080d;color:#eceef5;font:16px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}main{max-width:30rem;padding:28px 24px;border:1px solid #363c52;background:linear-gradient(135deg,transparent 9.9px,#363c52 9.9px,#363c52 11.1px,transparent 11.1px),linear-gradient(315deg,transparent 9.9px,#363c52 9.9px,#363c52 11.1px,transparent 11.1px),#0f1119;clip-path:polygon(14px 0,100% 0,100% calc(100% - 14px),calc(100% - 14px) 100%,0 100%,0 14px)}h1{margin:0 0 8px;font-size:22px;letter-spacing:-.02em}p{margin:0;color:#a9afc2}</style></head>
+<body><main>
+<h1>Sign-in didn't go through</h1>
 <p>Sign-in on this site goes through Cloudflare Access, and this request didn't come from it.</p>
-</body></html>`;
+</main></body></html>`;
 
 // GET /auth/login and POST /auth/logout. Anything else under /auth/ is the 404.
 export async function serveOpenAuth(req: Request, url: URL): Promise<Response | null> {
