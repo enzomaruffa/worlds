@@ -174,7 +174,7 @@ the deploy.
 
 A deploy whose rules widen a collection (`read: "public"`, or `write: "token"` or
 `"anonymous"`, where its rule was narrower or absent before) is refused with 403 unless it
-comes with an owner token and the form field `allow_widen=1`: `worlds deploy --allow-widen`
+comes with an owner token and `allow_widen=1`: `worlds deploy --allow-widen`
 after `worlds login --token …`. Narrowing a rule needs neither. A site page shares its
 viewer's cookie, so this keeps a page from publishing its own data.
 - `uploads.write`: `signed-in` (default) lets anyone signed in add a new file; `owner` limits

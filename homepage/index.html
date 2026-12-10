@@ -414,15 +414,25 @@
     if (out.length) setPicked(out);
     else if (e.dataTransfer.files?.length) setPicked([...e.dataTransfer.files].map((f) => ({ path: f.name, file: f })));
   });
+  const base64Of = (blob) => new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).slice(String(r.result).indexOf(",") + 1));
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(blob);
+  });
   dDeploy.onclick = async () => {
     const site = slug(dName.value);
     if (!site) { dErr.textContent = "pick a site name"; dErr.className = "err"; return; }
     dDeploy.disabled = true; dErr.textContent = "deploying…"; dErr.className = "err";
-    const fd = new FormData();
-    fd.append("site", site);
-    for (const f of picked) fd.append(f.path, f.file, f.file.name);
     try {
-      const res = await fetch("/api/v1/deploy-folder", { method: "POST", headers: { "x-worlds-csrf": "1" }, body: fd });
+      // JSON with base64 contents, never a form: Cloudflare's WAF refuses form bodies that carry HTML.
+      const files = {};
+      for (const f of picked) files[f.path] = { base64: await base64Of(f.file) };
+      const res = await fetch("/api/v1/deploy-folder", {
+        method: "POST",
+        headers: { "x-worlds-csrf": "1", "content-type": "application/json" },
+        body: JSON.stringify({ site, files }),
+      });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) { dErr.textContent = (data.error && data.error.message) || "deploy failed"; dErr.className = "err"; dDeploy.disabled = false; return; }
       dErr.textContent = "✓ live at " + (data.url || site); dErr.className = "err ok";

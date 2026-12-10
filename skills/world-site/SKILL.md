@@ -16,7 +16,7 @@ all behind the sign-in gate, so it's safe to keep simple.
 2. (Optional) add `.world.json`: `{"description": "...", "category": "games|work|tools|experiments|misc", "tags": ["..."], "thumbnail": "screenshot|ai|none|cover.png"}`. Categories are fixed; tags are yours; `thumbnail` picks the card picture (a bundled image is the simplest).
 3. Deploy it — three equivalent ways:
    - **CLI**: `worlds deploy` (or `worlds deploy <name>`) from the folder.
-   - **MCP**: connect `<your-worlds-host>/mcp` and call `deploy_site(name, files)`.
+   - **MCP**: connect `<your-worlds-host>/mcp` and call `deploy_site(name, files)`; text files are strings, binary ones `{"base64": "…"}`.
    - **Browser**: drag the folder onto your Worlds host.
 4. It's live at `https://<name>.<your-worlds-host>`. Re-deploy to update (overwrite; no versioning).
    Delete a site you own with `worlds delete <name> --yes` or the MCP `delete_site` tool — files, uploads,

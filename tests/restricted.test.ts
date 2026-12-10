@@ -24,7 +24,7 @@ async function bundle(files: Record<string, string>): Promise<Blob> {
   for (const [name, content] of Object.entries(files)) await Bun.write(join(dir, name), content);
   const tar = join(dir, "out.tgz");
   Bun.spawnSync(["tar", "-czf", tar, "-C", dir, ...Object.keys(files)]);
-  const blob = new Blob([await Bun.file(tar).arrayBuffer()]);
+  const blob = new Blob([await Bun.file(tar).arrayBuffer()], { type: "application/gzip" });
   await rm(dir, { recursive: true, force: true });
   return blob;
 }
@@ -106,14 +106,14 @@ describe("restricted sites (dev, subdomain routing)", () => {
   let feed: Sock;
   const open: Sock[] = [];
 
-  const at = (method: string, path: string, email: string, opts: { site?: string; body?: unknown; form?: FormData; headers?: Record<string, string> } = {}) => {
+  const at = (method: string, path: string, email: string, opts: { site?: string; body?: unknown; raw?: Blob; headers?: Record<string, string> } = {}) => {
     const headers: Record<string, string> = {
       host: `${opts.site ?? "home"}.worlds.localhost`,
       "x-worlds-csrf": "1",
       "x-auth-request-email": email,
       ...(opts.headers ?? {}),
     };
-    let body: BodyInit | undefined = opts.form;
+    let body: BodyInit | undefined = opts.raw;
     if (opts.body !== undefined) { headers["content-type"] = "application/json"; body = JSON.stringify(opts.body); }
     return fetch(`${BASE}${path}`, { method, headers, body });
   };
@@ -135,10 +135,7 @@ describe("restricted sites (dev, subdomain routing)", () => {
   const visits = async () => (await (await at("GET", `/api/v1/sites/${SITE}`, A)).json()).visits_30d as number;
   const err = async (res: Response) => ({ status: res.status, error: (await res.json()).error });
   const deploy = async (site: string, email: string) => {
-    const form = new FormData();
-    form.set("site", site);
-    form.set("bundle", await bundle({ "index.html": `<h1>${site}</h1>` }), "bundle.tgz");
-    const res = await at("POST", "/api/v1/deploy", email, { form });
+    const res = await at("POST", `/api/v1/deploy?site=${site}`, email, { raw: await bundle({ "index.html": `<h1>${site}</h1>` }) });
     if (res.status !== 200) throw new Error(`deploy failed: ${res.status} ${await res.text()}`);
   };
   // Straight to the server's database, so the change never reaches its access sweep.
@@ -176,17 +173,12 @@ describe("restricted sites (dev, subdomain routing)", () => {
     feed.send({ op: "sub", id: "reg", kind: "db", site: "home", collection: "sites" });
     await feed.next((f) => f.op === "ack" && f.id === "reg");
 
-    const form = new FormData();
-    form.set("site", SITE);
-    form.set("bundle", await bundle({ "index.html": `<h1>secret ${SITE}</h1>` }), "bundle.tgz");
-    const deployed = await at("POST", "/api/v1/deploy", A, { form });
+    const deployed = await at("POST", `/api/v1/deploy?site=${SITE}`, A, { raw: await bundle({ "index.html": `<h1>secret ${SITE}</h1>` }) });
     if (deployed.status !== 200) throw new Error(`deploy failed: ${deployed.status} ${await deployed.text()}`);
 
     expect((await admin("POST", `${SITE}/shares`, tokenA, { email: " B@X.test " })).status).toBe(200);
     docId = (await (await at("POST", "/api/v1/db/notes", A, { site: SITE, body: { text: "launch codes" } })).json()).id;
-    const up = new FormData();
-    up.set("file", new Blob(["shh"]), "x.txt");
-    expect((await at("POST", "/api/v1/uploads", A, { site: SITE, form: up })).status).toBe(200);
+    expect((await at("POST", "/api/v1/uploads?name=x.txt", A, { site: SITE, raw: new Blob(["shh"]) })).status).toBe(200);
     const y = new Y.Doc();
     y.get("root", Y.XmlText).insert(0, "plan");
     expect((await at("POST", "/api/v1/docs/plan/updates", A, { site: SITE, body: { epoch: 1, update: Buffer.from(Y.encodeStateAsUpdate(y)).toString("base64") } })).status).toBe(200);
@@ -251,10 +243,8 @@ describe("restricted sites (dev, subdomain routing)", () => {
     expect(query.content[0]!.text).toBe((await mcp(C, "db_query", { site: GHOST, collection: "notes" })).content[0]!.text);
     expect(query.content[0]!.text).not.toContain("launch codes");
 
-    const squat = new FormData();
-    squat.set("site", SITE);
-    squat.set("bundle", await bundle({ "index.html": "<h1>mine</h1>" }), "bundle.tgz");
-    expect(await err(await at("POST", "/api/v1/deploy", C, { form: squat }))).toEqual({ status: 403, error: { code: "forbidden", message: `"${SITE}" is taken` } });
+    const squat = await bundle({ "index.html": "<h1>mine</h1>" });
+    expect(await err(await at("POST", `/api/v1/deploy?site=${SITE}`, C, { raw: squat }))).toEqual({ status: 403, error: { code: "forbidden", message: `"${SITE}" is taken` } });
   });
 
   test("a member who can't view it can't open a socket on it or subscribe to its data", async () => {
@@ -279,9 +269,7 @@ describe("restricted sites (dev, subdomain routing)", () => {
     const name = `croma-${RUN}-plant`;
     const hidden = { status: 404, error: { code: "not_found", message: `no site named "${name}"` } };
     expect(await err(await at("POST", "/api/v1/db/notes", C, { site: name, body: { text: "planted" } }))).toEqual(hidden);
-    const up = new FormData();
-    up.set("file", new Blob(["planted"]), "planted.txt");
-    expect(await err(await at("POST", "/api/v1/uploads", C, { site: name, form: up }))).toEqual(hidden);
+    expect(await err(await at("POST", "/api/v1/uploads?name=planted.txt", C, { site: name, raw: new Blob(["planted"]) }))).toEqual(hidden);
     expect(await sock(C, name)).toBeNull();
 
     await deploy(name, owner);
@@ -447,10 +435,7 @@ describe("restricted sites (dev, subdomain routing)", () => {
   test("deleting the site takes its shares with it", async () => {
     expect((await admin("POST", `${SITE}/shares`, tokenA, { email: B })).status).toBe(200);
     expect((await at("DELETE", `/api/v1/sites/${SITE}`, A)).status).toBe(200);
-    const form = new FormData();
-    form.set("site", SITE);
-    form.set("bundle", await bundle({ "index.html": "<h1>again</h1>" }), "bundle.tgz");
-    expect((await at("POST", "/api/v1/deploy", A, { form })).status).toBe(200);
+    expect((await at("POST", `/api/v1/deploy?site=${SITE}`, A, { raw: await bundle({ "index.html": "<h1>again</h1>" }) })).status).toBe(200);
     expect(await (await admin("GET", `${SITE}/access`, tokenA)).json()).toEqual({ visibility: "restricted", shares: [] });
     expect((await at("GET", "/", B, { site: SITE })).status).toBe(404);
   });
@@ -489,10 +474,8 @@ describe("restricted sites (google, path routing)", () => {
     });
     await waitUp(BASE);
     for (const site of [X, YS]) {
-      const form = new FormData();
-      form.set("site", site);
-      form.set("bundle", await bundle({ "index.html": `<h1>page ${site}</h1>` }), "bundle.tgz");
-      const res = await fetch(`${BASE}/api/v1/deploy`, { method: "POST", headers: { cookie: session(OWNER), "x-worlds-csrf": "1" }, body: form });
+      const body = await bundle({ "index.html": `<h1>page ${site}</h1>` });
+      const res = await fetch(`${BASE}/api/v1/deploy?site=${site}`, { method: "POST", headers: { cookie: session(OWNER), "x-worlds-csrf": "1" }, body });
       if (res.status !== 200) throw new Error(`deploy failed: ${res.status} ${await res.text()}`);
       expect((await at("POST", "/api/v1/db/notes", session(OWNER), { "x-worlds-site": site }, { text: `in ${site}` })).status).toBe(200);
     }

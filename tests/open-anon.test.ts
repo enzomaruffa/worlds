@@ -43,7 +43,7 @@ async function bundle(files: Record<string, string>): Promise<Blob> {
   for (const [name, content] of Object.entries(files)) await Bun.write(join(dir, name), content);
   const tar = join(dir, "out.tgz");
   Bun.spawnSync(["tar", "-czf", tar, "-C", dir, ...Object.keys(files)]);
-  const blob = new Blob([await Bun.file(tar).arrayBuffer()]);
+  const blob = new Blob([await Bun.file(tar).arrayBuffer()], { type: "application/gzip" });
   await rm(dir, { recursive: true, force: true });
   return blob;
 }
@@ -108,11 +108,8 @@ function world(opts: { env?: Record<string, string>; sites: Record<string, Recor
   const ownerApi = (method: string, path: string, body?: object) =>
     at(PRIVATE, method, path, { authorization: `Bearer ${s.owner}`, "x-worlds-csrf": "1", "content-type": "application/json" }, body ? JSON.stringify(body) : undefined);
   const deploy = async (site: string, collections: Record<string, object>) => {
-    const form = new FormData();
-    form.set("site", site);
-    form.set("allow_widen", "1");
-    form.set("bundle", await bundle({ "index.html": `<h1>${site}</h1>`, ".world.json": JSON.stringify({ collections }) }), "bundle.tgz");
-    const res = await at(PRIVATE, "POST", "/api/v1/deploy", { authorization: `Bearer ${s.owner}`, "x-worlds-csrf": "1" }, form);
+    const raw = await bundle({ "index.html": `<h1>${site}</h1>`, ".world.json": JSON.stringify({ collections }) });
+    const res = await at(PRIVATE, "POST", `/api/v1/deploy?site=${site}&allow_widen=1`, { authorization: `Bearer ${s.owner}`, "x-worlds-csrf": "1" }, raw);
     if (res.status !== 200) throw new Error(`deploy failed: ${res.status} ${await res.text()}`);
     expect((await ownerApi("PUT", `/api/v1/admin/sites/${site}/visibility`, { visibility: "public" })).status).toBe(200);
   };

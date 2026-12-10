@@ -19,7 +19,7 @@ async function bundle(files: Record<string, string>): Promise<Blob> {
   for (const [name, content] of Object.entries(files)) await Bun.write(join(dir, name), content);
   const tar = join(dir, "out.tgz");
   Bun.spawnSync(["tar", "-czf", tar, "-C", dir, ...Object.keys(files)]);
-  const blob = new Blob([await Bun.file(tar).arrayBuffer()]);
+  const blob = new Blob([await Bun.file(tar).arrayBuffer()], { type: "application/gzip" });
   await rm(dir, { recursive: true, force: true });
   return blob;
 }
@@ -75,10 +75,7 @@ function gatewayServer(port: number, extra: Record<string, string>) {
       await waitUp(base);
     },
     async deploy(site: string, email: string) {
-      const form = new FormData();
-      form.set("site", site);
-      form.set("bundle", await bundle({ "index.html": `<h1>page ${site}</h1>` }), "bundle.tgz");
-      const res = await at("POST", "/api/v1/deploy", as(email), form);
+      const res = await at("POST", `/api/v1/deploy?site=${site}`, as(email), await bundle({ "index.html": `<h1>page ${site}</h1>` }));
       if (res.status !== 200) throw new Error(`deploy failed: ${res.status} ${await res.text()}`);
     },
     async stop() {
@@ -100,9 +97,7 @@ describe("WORLDS_PUBLIC_SITES=off (gateway, path routing)", () => {
     token = mintOwner(srv.env(), OWNER);
     await srv.deploy(SITE, OWNER);
     await srv.deploy(OTHER, OWNER);
-    const up = new FormData();
-    up.set("file", new Blob(["hello"]), "x.txt");
-    expect((await srv.at("POST", "/api/v1/uploads", srv.as(OWNER, { "x-worlds-site": SITE }), up)).status).toBe(200);
+    expect((await srv.at("POST", "/api/v1/uploads?name=x.txt", srv.as(OWNER, { "x-worlds-site": SITE }), new Blob(["hello"]))).status).toBe(200);
   });
   afterAll(() => srv.stop());
 
@@ -271,11 +266,8 @@ describe("WORLDS_OWNER_BACKFILL_DOMAIN (own server, restarted with owner env)", 
   }
 
   const deploy = async (site: string, email: string) => {
-    const form = new FormData();
-    form.set("site", site);
-    form.set("bundle", await bundle({ "index.html": `<h1>${site}</h1>` }), "bundle.tgz");
-    return fetch(`${BASE}/api/v1/deploy`, {
-      method: "POST", body: form,
+    return fetch(`${BASE}/api/v1/deploy?site=${site}`, {
+      method: "POST", body: await bundle({ "index.html": `<h1>${site}</h1>` }),
       headers: { host: "home.worlds.localhost", "x-worlds-csrf": "1", "x-auth-request-email": email },
     });
   };

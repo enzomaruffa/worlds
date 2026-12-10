@@ -46,11 +46,11 @@ function fail(msg: string): never {
   process.exit(1);
 }
 
-async function api(method: string, path: string, body?: FormData | Record<string, unknown>): Promise<Record<string, unknown>> {
+async function api(method: string, path: string, body?: Blob | Record<string, unknown>): Promise<Record<string, unknown>> {
   const headers = await authHeaders();
-  const isJson = body !== undefined && !(body instanceof FormData);
-  if (isJson) headers["content-type"] = "application/json";
-  const res = await fetch(`${API}${path}`, { method, headers, body: isJson ? JSON.stringify(body) : body }).catch((e) =>
+  if (body !== undefined) headers["content-type"] = body instanceof Blob ? body.type : "application/json";
+  const payload = body === undefined || body instanceof Blob ? body : JSON.stringify(body);
+  const res = await fetch(`${API}${path}`, { method, headers, body: payload }).catch((e) =>
     fail(`cannot reach ${API} (${e.message}) — is the server up?`),
   );
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -99,11 +99,8 @@ async function cmdDeploy(siteArg?: string, allowWiden = false): Promise<void> {
   const tar = Bun.spawnSync(["tar", "-czf", tarPath, "--exclude", ".git", "-C", dir, "."]);
   if (tar.exitCode !== 0) fail("tar failed");
   try {
-    const form = new FormData();
-    form.set("site", site);
-    if (allowWiden) form.set("allow_widen", "1");
-    form.set("bundle", new Blob([await Bun.file(tarPath).arrayBuffer()]), "bundle.tgz");
-    const out = await api("POST", "/api/v1/deploy", form);
+    const query = `site=${encodeURIComponent(site)}${allowWiden ? "&allow_widen=1" : ""}`;
+    const out = await api("POST", `/api/v1/deploy?${query}`, Bun.file(tarPath, { type: "application/gzip" }));
     console.log(`✓ live at ${out.url}  (${out.files} files, ${Math.round(Number(out.bytes) / 1024)}KB)`);
   } finally {
     await Bun.spawn(["rm", "-f", tarPath]).exited;

@@ -399,8 +399,8 @@ async function api(req: Request, url: URL, site: string): Promise<Response> {
 
 const server = Bun.serve<SocketData | OpenSocketData, never>({
   port: config.port,
-  // The largest body accepted (a full deploy bundle) plus its multipart framing.
-  maxRequestBodySize: Math.max(LIMITS.deployBytes, LIMITS.assetChunkBytes) + 16 * 1024 * 1024,
+  // The largest body accepted: a full deploy as base64 JSON (deploy-folder), plus slack.
+  maxRequestBodySize: Math.ceil((LIMITS.deployBytes * 4) / 3) + 16 * 1024 * 1024,
   async fetch(req, srv) {
     // Host alone picks the handler, before anything reads a cookie or a header.
     if (config.openHost && bareHost(req.headers.get("host") ?? "") === config.openHost) {

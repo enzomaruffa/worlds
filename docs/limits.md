@@ -27,6 +27,10 @@ Quotas are floors — they can go up, never down for existing behavior.
 | Asset size | 1GB (operator override: `WORLDS_ASSET_MAX_BYTES`) |
 | Assets per site | 4GB (operator override: `WORLDS_ASSETS_PER_SITE_BYTES`) |
 
+## Request bodies
+
+No upload is ever a form (`multipart/form-data` or urlencoded): Cloudflare's WAF scores form bodies and refuses ones that carry real HTML. `POST /api/v1/deploy` takes the raw tar.gz (`application/gzip`, `?site=`), `POST /api/v1/deploy-folder` and the MCP `deploy_site` take JSON (`{site, files: {path: text | {"base64": "…"}}}`), and `worlds.uploads.put` sends the file itself with `?name=`. Base64 adds a third, so a browser drag-and-drop through Cloudflare tops out near 75MB; use `worlds deploy` for bigger bundles.
+
 ## Large files (assets)
 
 A deploy bundle tops out at 100MB, and Cloudflare refuses a request body much bigger than that anyway. Files up to 1GB (a modpack zip, a game build) go up as assets instead:

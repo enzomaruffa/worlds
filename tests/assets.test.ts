@@ -42,10 +42,8 @@ async function deploy(site: string, files: Record<string, string | Uint8Array>, 
   for (const [name, content] of Object.entries(files)) await Bun.write(join(tmp, name), content);
   const tar = join(tmp, "out.tgz");
   Bun.spawnSync(["tar", "-czf", tar, "-C", tmp, ...Object.keys(files)]);
-  const form = new FormData();
-  form.set("site", site);
-  form.set("bundle", new Blob([await Bun.file(tar).arrayBuffer()]), "bundle.tgz");
-  const res = await fetch(`${BASE}/api/v1/deploy`, { method: "POST", headers: { "x-worlds-csrf": "1", ...bearer(token) }, body: form });
+  const body = new Blob([await Bun.file(tar).arrayBuffer()], { type: "application/gzip" });
+  const res = await fetch(`${BASE}/api/v1/deploy?site=${site}`, { method: "POST", headers: { "x-worlds-csrf": "1", ...bearer(token) }, body });
   await rm(tmp, { recursive: true, force: true });
   if (res.status !== 200) throw new Error(`deploy failed: ${res.status} ${await res.text()}`);
 }
