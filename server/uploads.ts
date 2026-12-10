@@ -11,15 +11,16 @@ const UPLOAD_NAME = /^[\w][\w. -]{0,127}$/;
 export async function putUpload(req: Request, site: string): Promise<Response> {
   requireCsrf(req);
   const who = identityFrom(req);
-  const form = await req.formData().catch(() => {
-    throw new WorldsError("invalid_request", "expected multipart form data");
-  });
-  const file = form.get("file");
-  if (!(file instanceof Blob)) throw new WorldsError("invalid_request", "missing file");
+  // The file is the raw body: Cloudflare's WAF refuses form bodies that carry HTML.
+  const type = req.headers.get("content-type") ?? "";
+  if (/^(multipart\/form-data|application\/x-www-form-urlencoded)/i.test(type)) {
+    throw new WorldsError("invalid_request", "send the file as the raw request body with ?name=<name> (reload the page for the current worlds.js)");
+  }
+  const file = await req.blob();
   if (file.size > LIMITS.uploadBytes) {
     throw new WorldsError("payload_too_large", `file exceeds ${LIMITS.uploadBytes / 1024 / 1024}MB`);
   }
-  const name = String(form.get("name") ?? (file instanceof File ? file.name : "")) || "upload.bin";
+  const name = new URL(req.url).searchParams.get("name") || "upload.bin";
   if (!UPLOAD_NAME.test(name) || name.includes("..")) {
     throw new WorldsError("invalid_request", "bad upload name");
   }
@@ -33,7 +34,7 @@ export async function putUpload(req: Request, site: string): Promise<Response> {
     url: `/u/${site}/${encodeURIComponent(name)}`,
     name,
     size,
-    content_type: file.type || "application/octet-stream",
+    content_type: type || "application/octet-stream",
   });
 }
 

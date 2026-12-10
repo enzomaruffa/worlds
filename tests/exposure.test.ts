@@ -31,7 +31,7 @@ async function bundle(files: Record<string, string | Uint8Array>): Promise<Blob>
   for (const [name, content] of Object.entries(files)) await Bun.write(join(dir, name), content);
   const tar = join(dir, "out.tgz");
   Bun.spawnSync(["tar", "-czf", tar, "-C", dir, ...Object.keys(files)]);
-  const blob = new Blob([await Bun.file(tar).arrayBuffer()]);
+  const blob = new Blob([await Bun.file(tar).arrayBuffer()], { type: "application/gzip" });
   await rm(dir, { recursive: true, force: true });
   return blob;
 }
@@ -128,10 +128,7 @@ describe("open origin (google, path routing)", () => {
   const admin = (site: string, visibility: string) =>
     at(PRIVATE, "PUT", `/api/v1/admin/sites/${site}/visibility`, { authorization: `Bearer ${token}`, "content-type": "application/json" }, JSON.stringify({ visibility }));
   const deploy = async (site: string, files: Record<string, string | Uint8Array>) => {
-    const form = new FormData();
-    form.set("site", site);
-    form.set("bundle", await bundle(files), "bundle.tgz");
-    const res = await priv("POST", "/api/v1/deploy", {}, form);
+    const res = await priv("POST", `/api/v1/deploy?site=${site}`, {}, await bundle(files));
     if (res.status !== 200) throw new Error(`deploy failed: ${res.status} ${await res.text()}`);
   };
 
@@ -173,9 +170,7 @@ describe("open origin (google, path routing)", () => {
     await deploy(SECRET, { "index.html": `<h1>secret ${SECRET}</h1>` });
     expect((await admin(SECRET, "members")).status).toBe(200);
     expect((await priv("POST", "/api/v1/db/notes", { "x-worlds-site": SECRET, "content-type": "application/json" }, JSON.stringify({ text: "launch codes" }))).status).toBe(200);
-    const up = new FormData();
-    up.set("file", new Blob(["shh"]), "x.txt");
-    expect((await priv("POST", "/api/v1/uploads", { "x-worlds-site": SECRET }, up)).status).toBe(200);
+    expect((await priv("POST", "/api/v1/uploads?name=x.txt", { "x-worlds-site": SECRET }, new Blob(["shh"]))).status).toBe(200);
     const y = new Y.Doc();
     y.get("root", Y.XmlText).insert(0, "plan");
     const update = JSON.stringify({ epoch: 1, update: Buffer.from(Y.encodeStateAsUpdate(y)).toString("base64") });
@@ -343,10 +338,8 @@ describe("open origin (gateway)", () => {
     proc = Bun.spawn(["bun", "server/index.ts"], { cwd: ROOT, env, stdout: "ignore", stderr: "ignore" });
     await waitUp(BASE);
     const token = mintOwner(env, OWNER);
-    const form = new FormData();
-    form.set("site", GPUB);
-    form.set("bundle", await bundle({ "index.html": `<h1>gateway ${GPUB}</h1>` }), "bundle.tgz");
-    const deployed = await at(PRIVATE, "POST", "/api/v1/deploy", { "x-auth-request-email": OWNER, "x-worlds-csrf": "1" }, form);
+    const raw = await bundle({ "index.html": `<h1>gateway ${GPUB}</h1>` });
+    const deployed = await at(PRIVATE, "POST", `/api/v1/deploy?site=${GPUB}`, { "x-auth-request-email": OWNER, "x-worlds-csrf": "1" }, raw);
     if (deployed.status !== 200) throw new Error(`deploy failed: ${deployed.status} ${await deployed.text()}`);
     const flip = await at(PRIVATE, "PUT", `/api/v1/admin/sites/${GPUB}/visibility`,
       { authorization: `Bearer ${token}`, "content-type": "application/json" }, JSON.stringify({ visibility: "public" }));
@@ -442,12 +435,9 @@ describe("open origin reads", () => {
   };
   // `as`: "token" deploys with the owner token, "cookie" with the owner's browser session.
   const deploy = async (site: string, collections: Record<string, object>, as: "token" | "cookie", allowWiden = false) => {
-    const form = new FormData();
-    form.set("site", site);
-    if (allowWiden) form.set("allow_widen", "1");
-    form.set("bundle", await bundle({ "index.html": `<h1>${site}</h1>`, ".world.json": JSON.stringify({ collections }) }), "bundle.tgz");
+    const raw = await bundle({ "index.html": `<h1>${site}</h1>`, ".world.json": JSON.stringify({ collections }) });
     const auth: Record<string, string> = as === "token" ? { authorization: `Bearer ${token}`, cookie: "" } : {};
-    return priv("POST", "/api/v1/deploy", auth, form);
+    return priv("POST", `/api/v1/deploy?site=${site}${allowWiden ? "&allow_widen=1" : ""}`, auth, raw);
   };
 
   interface Client { ws: WebSocket; frames: Record<string, any>[]; closed: Promise<number>; send(f: object): void }
@@ -749,11 +739,8 @@ describe("open origin writer tokens", () => {
   const ownerApi = (method: string, path: string, body?: object) =>
     at(PRIVATE, method, path, { authorization: `Bearer ${owner}`, "x-worlds-csrf": "1", "content-type": "application/json" }, body ? JSON.stringify(body) : undefined);
   const deploy = async (site: string, collections: Record<string, object>) => {
-    const form = new FormData();
-    form.set("site", site);
-    form.set("allow_widen", "1");
-    form.set("bundle", await bundle({ "index.html": `<h1>${site}</h1>`, ".world.json": JSON.stringify({ collections }) }), "bundle.tgz");
-    const res = await at(PRIVATE, "POST", "/api/v1/deploy", { authorization: `Bearer ${owner}`, "x-worlds-csrf": "1" }, form);
+    const raw = await bundle({ "index.html": `<h1>${site}</h1>`, ".world.json": JSON.stringify({ collections }) });
+    const res = await at(PRIVATE, "POST", `/api/v1/deploy?site=${site}&allow_widen=1`, { authorization: `Bearer ${owner}`, "x-worlds-csrf": "1" }, raw);
     if (res.status !== 200) throw new Error(`deploy failed: ${res.status} ${await res.text()}`);
     expect((await ownerApi("PUT", `/api/v1/admin/sites/${site}/visibility`, { visibility: "public" })).status).toBe(200);
   };

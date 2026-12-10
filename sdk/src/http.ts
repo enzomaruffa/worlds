@@ -33,7 +33,7 @@ export interface CallOpts {
 export async function call(method: string, path: string, body?: unknown, opts: CallOpts = {}): Promise<any> {
   if (originPending()) await openOrigin;
   const init: RequestInit = { method, headers: { ...HEADERS, ...(opts.headers ?? {}) } };
-  if (body instanceof FormData) {
+  if (body instanceof Blob) {
     init.body = body;
   } else if (body !== undefined) {
     (init.headers as Record<string, string>)["content-type"] = "application/json";

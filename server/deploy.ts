@@ -136,19 +136,33 @@ async function finalizeDeploy(site: string, root: string, who: Identity, allowWi
   return { site, url: siteUrl(site), deploy_id: deployId, files: files.length, bytes, created, warnings };
 }
 
+// Tolerate a single wrapping directory (`tar -czf site.tgz my-site/`, or a dropped
+// folder that carries its own name).
+async function siteRoot(staged: string): Promise<string> {
+  const top = await readdir(staged);
+  if (top.length === 1) {
+    const only = join(staged, top[0]!);
+    if ((await lstat(only)).isDirectory()) return only;
+  }
+  return staged;
+}
+
+// CLI path: the tar.gz is the raw request body and the site rides in the query string.
+// No upload body is ever multipart: Cloudflare's WAF scores form bodies and refuses
+// ones that carry real HTML, while raw bodies of any type pass.
 export async function handleDeploy(req: Request): Promise<Response> {
   requireCsrf(req);
   const who = identityFrom(req);
-
-  const form = await req.formData().catch(() => {
-    throw new WorldsError("invalid_request", "expected multipart form data");
-  });
-  const site = String(form.get("site") ?? "");
-  const bundle = form.get("bundle");
-  const allowWiden = form.get("allow_widen") === "1";
+  if (!(req.headers.get("content-type") ?? "").startsWith("application/gzip")) {
+    throw new WorldsError("invalid_request", "send the bundle as a raw application/gzip body with ?site=<name> (update the worlds CLI)");
+  }
+  const params = new URL(req.url).searchParams;
+  const site = params.get("site") ?? "";
+  const allowWiden = params.get("allow_widen") === "1";
 
   validateSiteName(site);
-  if (!(bundle instanceof Blob)) throw new WorldsError("invalid_request", "missing bundle (tar.gz)");
+  const bundle = await req.blob();
+  if (!bundle.size) throw new WorldsError("invalid_request", "missing bundle (tar.gz)");
   if (bundle.size > LIMITS.deployBytes) {
     throw new WorldsError("payload_too_large", `bundle exceeds ${LIMITS.deployBytes / 1024 / 1024}MB`);
   }
@@ -183,23 +197,34 @@ export async function handleDeploy(req: Request): Promise<Response> {
     await rm(tarPath, { force: true });
     if (extractCode !== 0) throw new WorldsError("invalid_request", "failed to extract bundle");
 
-    // Tolerate single-directory tarballs (tar -czf site.tgz my-site/).
-    let root = staged;
-    const top = await readdir(staged);
-    if (top.length === 1) {
-      const only = join(staged, top[0]!);
-      if ((await lstat(only)).isDirectory()) root = only;
-    }
-
-    return json(await finalizeDeploy(site, root, who, allowWiden));
+    return json(await finalizeDeploy(site, await siteRoot(staged), who, allowWiden));
   } finally {
     await rm(staged, { recursive: true, force: true }).catch(() => {});
   }
 }
 
-// Programmatic path (MCP / drag-drop): a { "path/in/site": content } map instead
-// of a tarball. Same validation + finalize as the CLI path.
-export async function deployFileMap(site: string, files: Record<string, string>, who: Identity): Promise<DeployResult> {
+export type FileMap = Record<string, string | Uint8Array>;
+
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+// A folder as JSON, shared by the MCP deploy_site tool and the browser deploy:
+// path → text, or path → { "base64": "…" } for binary files.
+export function parseFileMap(files: unknown): FileMap {
+  if (typeof files !== "object" || files === null || Array.isArray(files)) {
+    throw new WorldsError("invalid_request", "files must be an object of path → contents");
+  }
+  const map: FileMap = {};
+  for (const [path, content] of Object.entries(files)) {
+    const base64 = typeof content === "object" && content !== null ? (content as { base64?: unknown }).base64 : undefined;
+    if (typeof content === "string") map[path] = content;
+    else if (typeof base64 === "string" && BASE64.test(base64)) map[path] = Buffer.from(base64, "base64");
+    else throw new WorldsError("invalid_request", `files["${path}"] must be a string or { "base64": "…" }`);
+  }
+  return map;
+}
+
+// Same validation + finalize as the tarball path.
+export async function deployFileMap(site: string, files: FileMap, who: Identity, allowWiden = false): Promise<DeployResult> {
   validateSiteName(site);
   const names = Object.keys(files);
   if (!names.length) throw new WorldsError("invalid_request", "no files to deploy");
@@ -209,7 +234,7 @@ export async function deployFileMap(site: string, files: Record<string, string>,
   let total = 0;
   for (const [p, content] of Object.entries(files)) {
     if (p.startsWith("/") || p.split("/").includes("..")) throw new WorldsError("invalid_request", `unsafe path: ${p}`);
-    total += content.length;
+    total += typeof content === "string" ? Buffer.byteLength(content) : content.byteLength;
   }
   if (total > LIMITS.deployBytes) throw new WorldsError("payload_too_large", "files exceed the deploy size limit");
   await requireOwner(site, who);
@@ -224,54 +249,20 @@ export async function deployFileMap(site: string, files: Record<string, string>,
       await mkdir(dirname(dest), { recursive: true });
       await Bun.write(dest, content);
     }
-    return await finalizeDeploy(site, staged, who);
+    return await finalizeDeploy(site, await siteRoot(staged), who, allowWiden);
   } finally {
     await rm(staged, { recursive: true, force: true }).catch(() => {});
   }
 }
 
-// Browser drag-and-drop path: multipart/form-data where each file field's NAME is
-// its relative path and its value is the (binary-safe) file Blob — so the web
-// deploy page can ship games with GLB/PNG assets, no CLI or tarball needed.
+// Browser path (homepage drag-and-drop, the spawn tool): a JSON body
+// { "site", "files", "allow_widen"? } with files in the parseFileMap shape.
 export async function handleDeployFolder(req: Request): Promise<Response> {
   requireCsrf(req);
   const who = identityFrom(req);
-  const form = await req.formData().catch(() => {
-    throw new WorldsError("invalid_request", "expected multipart form data");
-  });
-  const site = String(form.get("site") ?? "");
-  const allowWiden = form.get("allow_widen") === "1";
-  validateSiteName(site);
-  await requireOwner(site, who);
-  allowDeploy(site);
-
-  const staged = store.stagingDir();
-  await mkdir(staged, { recursive: true });
-  try {
-    let count = 0, total = 0;
-    for (const [path, raw] of form.entries()) {
-      if (path === "site" || path === "allow_widen") continue;
-      const blob = raw as unknown as Blob;
-      if (!blob || typeof blob.arrayBuffer !== "function") continue; // text field → skip; the rest are file Blobs
-      if (path.startsWith("/") || path.split("/").includes("..")) throw new WorldsError("invalid_request", `unsafe path: ${path}`);
-      const dest = join(staged, path);
-      if (!dest.startsWith(staged)) throw new WorldsError("invalid_request", `unsafe path: ${path}`);
-      if (++count > LIMITS.deployFiles) throw new WorldsError("payload_too_large", `more than ${LIMITS.deployFiles} files`);
-      total += blob.size;
-      if (total > LIMITS.deployBytes) throw new WorldsError("payload_too_large", `bundle exceeds ${LIMITS.deployBytes / 1024 / 1024}MB`);
-      await mkdir(dirname(dest), { recursive: true });
-      await Bun.write(dest, blob); // binary-safe write
-    }
-    if (!count) throw new WorldsError("invalid_request", "no files to deploy");
-    // tolerate a single wrapping directory (a folder upload carries its own name)
-    let root = staged;
-    const top = await readdir(staged);
-    if (top.length === 1) {
-      const only = join(staged, top[0]!);
-      if ((await lstat(only)).isDirectory()) root = only;
-    }
-    return json(await finalizeDeploy(site, root, who, allowWiden));
-  } finally {
-    await rm(staged, { recursive: true, force: true }).catch(() => {});
+  const body = (await req.json().catch(() => null)) as { site?: unknown; files?: unknown; allow_widen?: unknown } | null;
+  if (typeof body !== "object" || body === null) {
+    throw new WorldsError("invalid_request", 'expected a JSON body { "site": "<name>", "files": { "<path>": "<text>" | { "base64": "…" } } }');
   }
+  return json(await deployFileMap(String(body.site ?? ""), parseFileMap(body.files), who, body.allow_widen === true));
 }

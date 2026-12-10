@@ -7,7 +7,8 @@ info:
 paths:
   /api/v1/me: { get: { summary: caller identity } }
   /api/v1/site: { get: { summary: calling site context (Host-derived) } }
-  /api/v1/deploy: { post: { summary: multipart tarball -> live site } }
+  /api/v1/deploy: { post: { summary: "raw tar.gz body (application/gzip, ?site=, ?allow_widen=1) -> live site" } }
+  /api/v1/deploy-folder: { post: { summary: "JSON {site, files: {path: text | {base64}}} -> live site" } }
   /api/v1/sites: { get: { summary: site directory } }
   /api/v1/sites/{name}:
     get: { summary: one site }
@@ -36,7 +37,7 @@ paths:
   /api/v1/ai/image: { post: { summary: image -> stored upload } }
   /api/v1/ai/models: { get: { summary: stable model aliases } }
   /api/v1/uploads:
-    post: { summary: store file }
+    post: { summary: "store the raw body as a file (?name=)" }
     get: { summary: list uploads }
   /api/v1/uploads/{name}: { delete: { summary: delete upload } }
   /api/v1/notify/slack: { post: { summary: "capped, sender-stamped Slack message" } }

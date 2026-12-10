@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { WorldsError, asWorldsError } from "./errors";
 import { identityFrom, type Identity } from "./identity";
-import { deployFileMap } from "./deploy";
+import { deployFileMap, parseFileMap } from "./deploy";
 import { deleteSite } from "./remove";
 import { listSites, getViewableSiteOr404, publicSite } from "./sites";
 import { universeEntry } from "./universe";
@@ -36,23 +36,19 @@ async function docPages(): Promise<string[]> {
 
 const TOOLS: Record<string, Tool> = {
   deploy_site: {
-    description: "Deploy a Worlds site from a map of file paths to text contents (index.html required at root). Returns the live URL.",
+    description: "Deploy a Worlds site from a map of file paths to contents (index.html required at root). Text files are plain strings; binary files (images, models, audio) are {\"base64\": \"…\"}. Returns the live URL.",
     inputSchema: obj(
       {
         name: { type: "string", description: "site name → its own subdomain (a-z, 0-9, dashes)" },
-        files: { type: "object", description: "map of relative path → file contents, e.g. {\"index.html\": \"<!doctype html>…\"}" },
+        files: {
+          type: "object",
+          description: "map of relative path → contents: a string for text, {\"base64\": \"…\"} for binary, e.g. {\"index.html\": \"<!doctype html>…\", \"logo.png\": {\"base64\": \"iVBORw0…\"}}",
+          additionalProperties: { oneOf: [{ type: "string" }, obj({ base64: { type: "string" } }, ["base64"])] },
+        },
       },
       ["name", "files"],
     ),
-    async run(args, who) {
-      const files = args.files;
-      if (typeof files !== "object" || files === null || Array.isArray(files)) {
-        throw new WorldsError("invalid_request", "files must be an object of path → contents");
-      }
-      const map: Record<string, string> = {};
-      for (const [k, v] of Object.entries(files as Record<string, unknown>)) map[k] = String(v);
-      return deployFileMap(String(args.name ?? ""), map, who);
-    },
+    run: (args, who) => deployFileMap(String(args.name ?? ""), parseFileMap(args.files), who),
   },
   list_sites: {
     description: "List Worlds sites (newest first). Optional creator handle, search query, limit.",

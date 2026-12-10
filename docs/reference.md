@@ -886,7 +886,8 @@ The SDK is a thin client over these endpoints (`spec/world-v1.yaml`, frozen and 
 |---|---|---|
 | GET | `/api/v1/me` | caller identity |
 | GET | `/api/v1/site` | calling site context (Host-derived) |
-| POST | `/api/v1/deploy` | multipart tarball -> live site |
+| POST | `/api/v1/deploy` | raw tar.gz body (application/gzip, ?site=, ?allow_widen=1) -> live site |
+| POST | `/api/v1/deploy-folder` | JSON {site, files: {path: text | {base64}}} -> live site |
 | GET | `/api/v1/sites` | site directory |
 | GET | `/api/v1/sites/{name}` | one site |
 | DELETE | `/api/v1/sites/{name}` | delete a site you own: files, uploads, collections, documents and the deploy log go; the name is free again |
@@ -910,7 +911,7 @@ The SDK is a thin client over these endpoints (`spec/world-v1.yaml`, frozen and 
 | POST | `/api/v1/ai/embed` | embedding |
 | POST | `/api/v1/ai/image` | image -> stored upload |
 | GET | `/api/v1/ai/models` | stable model aliases |
-| POST | `/api/v1/uploads` | store file |
+| POST | `/api/v1/uploads` | store the raw body as a file (?name=) |
 | GET | `/api/v1/uploads` | list uploads |
 | DELETE | `/api/v1/uploads/{name}` | delete upload |
 | POST | `/api/v1/notify/slack` | capped, sender-stamped Slack message |
@@ -928,12 +929,12 @@ The server speaks MCP (JSON-RPC 2.0 over HTTP) at `/mcp`. The tools are sugar ov
 
 ### `deploy_site`
 
-Deploy a Worlds site from a map of file paths to text contents (index.html required at root). Returns the live URL.
+Deploy a Worlds site from a map of file paths to contents (index.html required at root). Text files are plain strings; binary files (images, models, audio) are {"base64": "…"}. Returns the live URL.
 
 | argument | type | |
 |---|---|---|
 | `name` (required) | string | site name → its own subdomain (a-z, 0-9, dashes) |
-| `files` (required) | object | map of relative path → file contents, e.g. {"index.html": "<!doctype html>…"} |
+| `files` (required) | object | map of relative path → contents: a string for text, {"base64": "…"} for binary, e.g. {"index.html": "<!doctype html>…", "logo.png": {"base64": "iVBORw0…"}} |
 
 ### `list_sites`
 

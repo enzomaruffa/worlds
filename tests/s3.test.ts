@@ -77,7 +77,7 @@ async function bundle(files: Record<string, string>): Promise<Blob> {
   for (const [name, content] of Object.entries(files)) await Bun.write(join(dir, name), content);
   const tar = join(dir, "out.tgz");
   Bun.spawnSync(["tar", "-czf", tar, "-C", dir, ...Object.keys(files)], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
-  const blob = new Blob([await Bun.file(tar).arrayBuffer()]);
+  const blob = new Blob([await Bun.file(tar).arrayBuffer()], { type: "application/gzip" });
   await rm(dir, { recursive: true, force: true });
   return blob;
 }
@@ -114,14 +114,10 @@ describe("serving from the S3 store", () => {
     const r = Bun.spawnSync(["bun", "server/admin.ts", "token", "create-owner", "--email", OWNER, "--label", "s3"], { cwd: ROOT, env });
     owner = r.stdout.toString().split("\n").find((l) => l.startsWith("wt_"))!;
 
-    const form = new FormData();
-    form.set("site", SITE);
-    form.set("bundle", await bundle({ "index.html": `<h1>from s3 ${SITE}</h1>`, "app.js": "console.log(1)", "my pic+1%.txt": "spaced" }), "bundle.tgz");
-    const deployed = await at("/api/v1/deploy", {}, { method: "POST", body: form });
+    const raw = await bundle({ "index.html": `<h1>from s3 ${SITE}</h1>`, "app.js": "console.log(1)", "my pic+1%.txt": "spaced" });
+    const deployed = await at(`/api/v1/deploy?site=${SITE}`, {}, { method: "POST", body: raw });
     expect(deployed.status).toBe(200);
-    const up = new FormData();
-    up.set("file", new Blob(["0123456789"]), "digits.txt");
-    expect((await at("/api/v1/uploads", {}, { method: "POST", body: up })).status).toBe(200);
+    expect((await at("/api/v1/uploads?name=digits.txt", {}, { method: "POST", body: new Blob(["0123456789"]) })).status).toBe(200);
   });
   afterAll(async () => {
     proc?.kill();
@@ -213,10 +209,8 @@ describe("the SQLite snapshot on stop", () => {
 
   test("a write just before SIGTERM survives a restart on a fresh disk", async () => {
     const first = await boot();
-    const form = new FormData();
-    form.set("site", SITE);
-    form.set("bundle", await bundle({ "index.html": "<h1>snap</h1>" }), "bundle.tgz");
-    expect((await fetch(`${BASE}/api/v1/deploy`, { method: "POST", body: form, headers: { host: `${SITE}.worlds.localhost`, "x-auth-request-email": OWNER, "x-worlds-csrf": "1" } })).status).toBe(200);
+    const body = await bundle({ "index.html": "<h1>snap</h1>" });
+    expect((await fetch(`${BASE}/api/v1/deploy?site=${SITE}`, { method: "POST", body, headers: { host: `${SITE}.worlds.localhost`, "x-auth-request-email": OWNER, "x-worlds-csrf": "1" } })).status).toBe(200);
     expect((await at("/api/v1/db/notes", { method: "POST", body: JSON.stringify({ msg: "last words" }) })).status).toBe(200);
     expect(s3.objects.has("db/worlds.sqlite")).toBe(false);
 

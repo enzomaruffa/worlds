@@ -27,7 +27,7 @@ async function bundle(files: Record<string, string>): Promise<Blob> {
   for (const [name, content] of Object.entries(files)) await Bun.write(join(dir, name), content);
   const tar = join(dir, "out.tgz");
   Bun.spawnSync(["tar", "-czf", tar, "-C", dir, ...Object.keys(files)]);
-  const blob = new Blob([await Bun.file(tar).arrayBuffer()]);
+  const blob = new Blob([await Bun.file(tar).arrayBuffer()], { type: "application/gzip" });
   await rm(dir, { recursive: true, force: true });
   return blob;
 }
@@ -108,11 +108,8 @@ describe("open origin sign-in", () => {
   const admin = (site: string, visibility: string) =>
     at(PRIVATE, "PUT", `/api/v1/admin/sites/${site}/visibility`, { authorization: `Bearer ${token}`, "content-type": "application/json" }, JSON.stringify({ visibility }));
   const deploy = async (site: string, collections: Record<string, object>) => {
-    const form = new FormData();
-    form.set("site", site);
-    form.set("allow_widen", "1");
-    form.set("bundle", await bundle({ "index.html": `<h1>${site}</h1>`, ".world.json": JSON.stringify({ collections }) }), "bundle.tgz");
-    const res = await priv("POST", "/api/v1/deploy", { authorization: `Bearer ${token}`, cookie: "" }, form);
+    const raw = await bundle({ "index.html": `<h1>${site}</h1>`, ".world.json": JSON.stringify({ collections }) });
+    const res = await priv("POST", `/api/v1/deploy?site=${site}&allow_widen=1`, { authorization: `Bearer ${token}`, cookie: "" }, raw);
     if (res.status !== 200) throw new Error(`deploy failed: ${res.status} ${await res.text()}`);
   };
   const write = async (site: string, collection: string, data: object) => {

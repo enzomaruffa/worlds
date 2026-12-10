@@ -22,13 +22,13 @@ let proc: ReturnType<typeof Bun.spawn>;
 let dataDir: string;
 let devOwnerToken: string;
 
-function req(method: string, path: string, opts: { body?: unknown; form?: FormData; site?: string; headers?: Record<string, string> } = {}) {
+function req(method: string, path: string, opts: { body?: unknown; raw?: Blob; site?: string; headers?: Record<string, string> } = {}) {
   const headers: Record<string, string> = {
     host: `${opts.site ?? S1}.worlds.localhost`,
     "x-worlds-csrf": "1",
     ...(opts.headers ?? {}),
   };
-  let body: BodyInit | undefined = opts.form;
+  let body: BodyInit | undefined = opts.raw;
   if (opts.body !== undefined) {
     headers["content-type"] = "application/json";
     body = JSON.stringify(opts.body);
@@ -48,16 +48,13 @@ async function bundle(files: Record<string, string>): Promise<Blob> {
   for (const [name, content] of Object.entries(files)) await Bun.write(join(dir, name), content);
   const tar = join(dir, "out.tgz");
   Bun.spawnSync(["tar", "-czf", tar, "-C", dir, ...Object.keys(files)]);
-  const blob = new Blob([await Bun.file(tar).arrayBuffer()]);
+  const blob = new Blob([await Bun.file(tar).arrayBuffer()], { type: "application/gzip" });
   await rm(dir, { recursive: true, force: true });
   return blob;
 }
 
 async function deploy(site: string, files: Record<string, string> = { "index.html": `<h1>${site}</h1>` }) {
-  const form = new FormData();
-  form.set("site", site);
-  form.set("bundle", await bundle(files), "bundle.tgz");
-  return req("POST", "/api/v1/deploy", { form, site: "home" });
+  return req("POST", `/api/v1/deploy?site=${site}`, { raw: await bundle(files), site: "home" });
 }
 
 // New sites start restricted; tests that read one as another signed-in user open it first.
@@ -210,10 +207,8 @@ describe("hosting", () => {
     await symlink("/etc/passwd", join(dir, "leak.txt"));
     const tar = join(dir, "out.tgz");
     Bun.spawnSync(["tar", "-czf", tar, "-C", dir, "index.html", "leak.txt"]);
-    const form = new FormData();
-    form.set("site", `${S1}-link`);
-    form.set("bundle", new Blob([await Bun.file(tar).arrayBuffer()]), "bundle.tgz");
-    const res = await req("POST", "/api/v1/deploy", { form, site: "home" });
+    const raw = new Blob([await Bun.file(tar).arrayBuffer()], { type: "application/gzip" });
+    const res = await req("POST", `/api/v1/deploy?site=${S1}-link`, { raw, site: "home" });
     await rm(dir, { recursive: true, force: true });
 
     expect(res.status).toBe(400);
@@ -225,14 +220,41 @@ describe("hosting", () => {
     expect((await req("GET", "/", { site: "nope" })).status).toBe(404);
   });
 
+  test("deploy-folder takes JSON: text as strings, binary as base64", async () => {
+    const site = `${S1}-folder`;
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]);
+    const html = `<!doctype html><script>document.write("<form action=x>")</script><h1>${site}</h1>`;
+    const files = { "index.html": html, "img/logo.png": { base64: Buffer.from(png).toString("base64") } };
+    expect((await req("POST", "/api/v1/deploy-folder", { site: "home", body: { site, files } })).status).toBe(200);
+    expect(await (await req("GET", "/", { site })).text()).toContain(`<h1>${site}</h1>`);
+    expect(new Uint8Array(await (await req("GET", "/img/logo.png", { site })).arrayBuffer())).toEqual(png);
+  });
+
+  test("deploy-folder refuses unsafe paths and bad file values", async () => {
+    const send = (files: unknown) => req("POST", "/api/v1/deploy-folder", { site: "home", body: { site: `${S1}-folder-bad`, files } });
+    expect((await (await send({ "index.html": "x", "../x.txt": "x" })).json()).error.message).toContain("unsafe path");
+    expect((await (await send({ "index.html": { base64: "not base64!" } })).json()).error.code).toBe("invalid_request");
+    expect((await (await send({ "index.html": 42 })).json()).error.code).toBe("invalid_request");
+  });
+
+  test("a form body is refused with a pointer to the raw format", async () => {
+    const form = new FormData();
+    form.set("bundle", await bundle({ "index.html": "<h1>old cli</h1>" }), "bundle.tgz");
+    const site = `${S1}-form`;
+    expect((await deploy(site)).status).toBe(200);
+    const headers = { "x-worlds-csrf": "1" };
+    const deployed = await fetch(`${BASE}/api/v1/deploy?site=${site}`, { method: "POST", headers: { ...headers, host: "home.worlds.localhost" }, body: form });
+    expect((await deployed.json()).error.message).toContain("update the worlds CLI");
+    const uploaded = await fetch(`${BASE}/api/v1/uploads`, { method: "POST", headers: { ...headers, host: `${site}.worlds.localhost` }, body: form });
+    expect((await uploaded.json()).error.message).toContain("raw request body");
+  });
+
   test("only the owner (first uploader) can overwrite a site", async () => {
     const site = `${S1}-owned`;
     expect((await deploy(site, { "index.html": "<h1>v1</h1>" })).status).toBe(200); // dev owns it
 
-    const form = new FormData();
-    form.set("site", site);
-    form.set("bundle", await bundle({ "index.html": "<h1>hijack</h1>" }), "bundle.tgz");
-    const intruder = await req("POST", "/api/v1/deploy", { form, site: "home", headers: { "x-auth-request-email": "intruder@example.com" } });
+    const raw = await bundle({ "index.html": "<h1>hijack</h1>" });
+    const intruder = await req("POST", `/api/v1/deploy?site=${site}`, { raw, site: "home", headers: { "x-auth-request-email": "intruder@example.com" } });
     expect(intruder.status).toBe(403);
     expect((await intruder.json()).error.code).toBe("forbidden");
 
@@ -244,9 +266,7 @@ describe("hosting", () => {
     expect((await deploy(site, { "index.html": "<h1>gone</h1>" })).status).toBe(200);
     await toMembers(site);
     expect((await req("POST", "/api/v1/db/things", { body: { a: 1 }, site })).status).toBe(200);
-    const up = new FormData();
-    up.set("file", new Blob(["x"]), "x.txt");
-    expect((await req("POST", "/api/v1/uploads", { form: up, site })).status).toBe(200);
+    expect((await req("POST", "/api/v1/uploads?name=x.txt", { raw: new Blob(["x"]), site })).status).toBe(200);
     expect((await req("GET", `/api/v1/db/sites/site_${site}?site=home`, { site: "home" })).status).toBe(200);
 
     const intruder = await req("DELETE", `/api/v1/sites/${site}`, { site: "home", headers: { "x-auth-request-email": "intruder@example.com" } });
@@ -461,9 +481,7 @@ describe("worlds.rooms registry", () => {
 
 describe("uploads", () => {
   test("put, list, serve, delete", async () => {
-    const form = new FormData();
-    form.set("file", new Blob(["hello bytes"], { type: "text/plain" }), "note.txt");
-    const put = await (await req("POST", "/api/v1/uploads", { form })).json();
+    const put = await (await req("POST", "/api/v1/uploads?name=note.txt", { raw: new Blob(["hello bytes"], { type: "text/plain" }) })).json();
     expect(put.url).toBe(`/u/${S1}/note.txt`);
 
     const served = await req("GET", `/u/${S1}/note.txt`);
@@ -486,9 +504,7 @@ describe("uploads", () => {
   });
 
   test("markup is served as bytes, never as an active document", async () => {
-    const form = new FormData();
-    form.set("file", new Blob(["<script>globalThis.pwned=1</script>"], { type: "text/html" }), "x.html");
-    await req("POST", "/api/v1/uploads", { form });
+    await req("POST", "/api/v1/uploads?name=x.html", { raw: new Blob(["<script>globalThis.pwned=1</script>"], { type: "text/html" }) });
     const served = await req("GET", `/u/${S1}/x.html`);
     expect(served.headers.get("content-type")).not.toContain("text/html");
     expect(served.headers.get("content-disposition")).toBe("attachment");
@@ -525,11 +541,8 @@ describe("collection rules", () => {
 
   beforeAll(async () => {
     // `keyed` opens writes to API tokens, which only an owner token may allow.
-    const form = new FormData();
-    form.set("site", SR);
-    form.set("allow_widen", "1");
-    form.set("bundle", await bundle({ "index.html": "<h1>rules</h1>", ".world.json": JSON.stringify(manifest) }), "bundle.tgz");
-    expect((await req("POST", "/api/v1/deploy", { form, site: "home", headers: { authorization: `Bearer ${devOwnerToken}` } })).status).toBe(200);
+    const raw = await bundle({ "index.html": "<h1>rules</h1>", ".world.json": JSON.stringify(manifest) });
+    expect((await req("POST", `/api/v1/deploy?site=${SR}&allow_widen=1`, { raw, site: "home", headers: { authorization: `Bearer ${devOwnerToken}` } })).status).toBe(200);
     expect((await deploy(SU, { "index.html": "<h1>up</h1>", ".world.json": JSON.stringify({ uploads: { write: "owner" } }) })).status).toBe(200);
     await toMembers(SR);
     await toMembers(SU);
@@ -669,9 +682,7 @@ describe("collection rules", () => {
 
   test("uploads: only a contributor deletes or replaces; new names follow uploads.write", async () => {
     const put = (site: string, name: string, headers?: Record<string, string>) => {
-      const form = new FormData();
-      form.set("file", new Blob([name], { type: "text/plain" }), name);
-      return req("POST", "/api/v1/uploads", { form, site, ...(headers ? { headers } : {}) });
+      return req("POST", `/api/v1/uploads?name=${name}`, { raw: new Blob([name], { type: "text/plain" }), site, ...(headers ? { headers } : {}) });
     };
     expect((await put(SR, "mine.txt")).status).toBe(200);
     expect((await put(SR, "theirs.txt", OTHER)).status).toBe(200);
@@ -1097,6 +1108,15 @@ describe("mcp", () => {
     expect(await page.text()).toContain(site);
   });
 
+  test("tools/call deploy_site carries binary files as base64", async () => {
+    const site = `${S1}-mcp-bin`;
+    const bytes = new Uint8Array([0, 1, 2, 253, 254, 255]);
+    const files = { "index.html": "<h1>bin</h1>", "data.bin": { base64: Buffer.from(bytes).toString("base64") } };
+    const r = await (await rpc("tools/call", { name: "deploy_site", arguments: { name: site, files } })).json();
+    expect(r.result.isError).toBeFalsy();
+    expect(new Uint8Array(await (await req("GET", "/data.bin", { site })).arrayBuffer())).toEqual(bytes);
+  });
+
   test("tools/call delete_site removes a site the caller owns", async () => {
     const site = `${S1}-mcp-gone`;
     expect((await deploy(site)).status).toBe(200);
@@ -1211,10 +1231,8 @@ describe("auth (google mode)", () => {
   test("the screenshot session can sign in but never deploy", async () => {
     const snap = `world_snapshot=${sealAs(SECRET, "snapshot", { email: "snapshot@worlds.local", name: "Snapshot", picture: "", exp: Date.now() + 60_000 })}`;
     expect((await (await fetch(`${GBASE}/api/v1/me`, { headers: { cookie: snap } })).json()).email).toBe("snapshot@worlds.local");
-    const form = new FormData();
-    form.set("site", `snap-${RUN}`);
-    form.set("bundle", await bundle({ "index.html": "<h1>snap</h1>" }), "bundle.tgz");
-    const res = await fetch(`${GBASE}/api/v1/deploy`, { method: "POST", headers: { cookie: snap, "x-worlds-csrf": "1" }, body: form });
+    const body = await bundle({ "index.html": "<h1>snap</h1>" });
+    const res = await fetch(`${GBASE}/api/v1/deploy?site=snap-${RUN}`, { method: "POST", headers: { cookie: snap, "x-worlds-csrf": "1" }, body });
     expect(res.status).toBe(403);
   });
   test("a tampered session is rejected", async () => {
@@ -1312,10 +1330,8 @@ describe("path routing (WORLDS_ROUTING=path)", () => {
       try { if ((await fetch(`${PB}/healthz`)).ok) break; } catch { /* booting */ }
       await Bun.sleep(100);
     }
-    const form = new FormData();
-    form.set("site", SITE);
-    form.set("bundle", await bundle({ "index.html": `<h1>path ${SITE}</h1>` }), "bundle.tgz");
-    await fetch(`${PB}/api/v1/deploy`, { method: "POST", headers: { "x-worlds-csrf": "1" }, body: form });
+    const body = await bundle({ "index.html": `<h1>path ${SITE}</h1>` });
+    await fetch(`${PB}/api/v1/deploy?site=${SITE}`, { method: "POST", headers: { "x-worlds-csrf": "1" }, body });
   });
   afterAll(async () => { pproc?.kill(); await rm(pdir, { recursive: true, force: true }); });
 
@@ -1381,10 +1397,8 @@ describe("path routing (WORLDS_ROUTING=path)", () => {
   });
 
   test("uploads round-trip on the shared origin", async () => {
-    const form = new FormData();
-    form.set("file", new Blob(["path bytes"], { type: "text/plain" }), "p.txt");
-    const put = await (await fetch(`${PB}/api/v1/uploads`, {
-      method: "POST", headers: { "x-worlds-csrf": "1", "x-worlds-site": SITE }, body: form,
+    const put = await (await fetch(`${PB}/api/v1/uploads?name=p.txt`, {
+      method: "POST", headers: { "x-worlds-csrf": "1", "x-worlds-site": SITE }, body: new Blob(["path bytes"], { type: "text/plain" }),
     })).json();
     expect(put.url).toBe(`/u/${SITE}/p.txt`);
     expect(await (await fetch(`${PB}${put.url}`)).text()).toBe("path bytes");
@@ -1436,10 +1450,8 @@ describe("security (google + path routing, the prod shape)", () => {
       try { if ((await fetch(`${SB}/healthz`)).ok) break; } catch { /* booting */ }
       await Bun.sleep(100);
     }
-    const form = new FormData();
-    form.set("site", SITE);
-    form.set("bundle", await bundle({ "index.html": `<h1>secret ${SITE}</h1>` }), "bundle.tgz");
-    const res = await at("/api/v1/deploy", { method: "POST", headers: { cookie: cookie(), "x-worlds-csrf": "1" }, body: form });
+    const body = await bundle({ "index.html": `<h1>secret ${SITE}</h1>` });
+    const res = await at(`/api/v1/deploy?site=${SITE}`, { method: "POST", headers: { cookie: cookie(), "x-worlds-csrf": "1" }, body });
     if (res.status !== 200) throw new Error(`deploy failed: ${res.status} ${await res.text()}`);
   });
   afterAll(async () => { sproc?.kill(); await rm(sdir, { recursive: true, force: true }); });
@@ -1952,10 +1964,8 @@ describe("connectors", () => {
       await Bun.sleep(100);
     }
     for (const site of [GRANTED, UNGRANTED]) {
-      const form = new FormData();
-      form.set("site", site);
-      form.set("bundle", await bundle({ "index.html": `<h1>${site}</h1>` }), "bundle.tgz");
-      const res = await fetch(`${CB}/api/v1/deploy`, { method: "POST", headers: { host: "home.worlds.localhost", "x-worlds-csrf": "1" }, body: form });
+      const body = await bundle({ "index.html": `<h1>${site}</h1>` });
+      const res = await fetch(`${CB}/api/v1/deploy?site=${site}`, { method: "POST", headers: { host: "home.worlds.localhost", "x-worlds-csrf": "1" }, body });
       if (res.status !== 200) throw new Error(`deploy failed: ${res.status} ${await res.text()}`);
     }
   });
@@ -2125,23 +2135,17 @@ describe("ownership by email (own server, restarted with owner env)", () => {
     await db.close();
   }
 
-  const at = (method: string, path: string, email: string, opts: { form?: FormData; body?: unknown; site?: string } = {}) => {
+  const at = (method: string, path: string, email: string, opts: { raw?: Blob; body?: unknown; site?: string } = {}) => {
     const headers: Record<string, string> = { host: `${opts.site ?? "home"}.worlds.localhost`, "x-worlds-csrf": "1", "x-auth-request-email": email };
-    let body: BodyInit | undefined = opts.form;
+    let body: BodyInit | undefined = opts.raw;
     if (opts.body !== undefined) { headers["content-type"] = "application/json"; body = JSON.stringify(opts.body); }
     return fetch(`${OB}${path}`, { method, headers, body });
   };
   async function tarball(site: string, email: string) {
-    const form = new FormData();
-    form.set("site", site);
-    form.set("bundle", await bundle({ "index.html": `<h1>${site}</h1>` }), "bundle.tgz");
-    return at("POST", "/api/v1/deploy", email, { form });
+    return at("POST", `/api/v1/deploy?site=${site}`, email, { raw: await bundle({ "index.html": `<h1>${site}</h1>` }) });
   }
   function folder(site: string, email: string) {
-    const form = new FormData();
-    form.set("site", site);
-    form.set("index.html", new Blob([`<h1>${site}</h1>`]), "index.html");
-    return at("POST", "/api/v1/deploy-folder", email, { form });
+    return at("POST", "/api/v1/deploy-folder", email, { body: { site, files: { "index.html": `<h1>${site}</h1>` } } });
   }
   async function mcp(email: string, name: string, args: Record<string, unknown>) {
     const r = await (await at("POST", "/mcp", email, { body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } })).json();
@@ -2269,10 +2273,8 @@ describe("api tokens (google mode)", () => {
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   async function deployAs(site: string, headers: Record<string, string>) {
-    const form = new FormData();
-    form.set("site", site);
-    form.set("bundle", await bundle({ "index.html": `<h1>${site}</h1>` }), "bundle.tgz");
-    return fetch(`${TB}/api/v1/deploy`, { method: "POST", headers: { "x-worlds-csrf": "1", ...headers }, body: form });
+    const body = await bundle({ "index.html": `<h1>${site}</h1>` });
+    return fetch(`${TB}/api/v1/deploy?site=${site}`, { method: "POST", headers: { "x-worlds-csrf": "1", ...headers }, body });
   }
   function admin(...args: string[]): { code: number; out: string } {
     const r = Bun.spawnSync(["bun", "server/admin.ts", ...args], { cwd: new URL("..", import.meta.url).pathname, env });

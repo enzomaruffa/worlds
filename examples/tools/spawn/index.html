@@ -282,20 +282,19 @@ worlds.countdown(endsAt, { onTick, onEnd });` },
     $("deploy").disabled = true;
     setStatus("Deploying…");
     try {
-      // Same endpoint the homepage drag-drop uses: each form field name is the file's
-      // path, and the value is its bytes.
-      const form = new FormData();
-      form.set("site", name);
-      form.set("index.html", new Blob([generated], { type: "text/html" }), "index.html");
-      form.set(".world.json", new Blob([JSON.stringify({
-        description: $("idea").value.trim().slice(0, 140),
-        category: "experiments",
-      })], { type: "application/json" }), ".world.json");
+      // Same endpoint the homepage drag-drop uses: a JSON map of path → contents.
+      const files = {
+        "index.html": generated,
+        ".world.json": JSON.stringify({
+          description: $("idea").value.trim().slice(0, 140),
+          category: "experiments",
+        }),
+      };
 
       const res = await fetch("/api/v1/deploy-folder", {
         method: "POST",
-        headers: { "x-worlds-csrf": "1" },
-        body: form,
+        headers: { "x-worlds-csrf": "1", "content-type": "application/json" },
+        body: JSON.stringify({ site: name, files }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {

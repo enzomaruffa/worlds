@@ -71,7 +71,7 @@
     if (originPending())
       await openOrigin;
     const init = { method, headers: { ...HEADERS, ...opts.headers ?? {} } };
-    if (body instanceof FormData) {
+    if (body instanceof Blob) {
       init.body = body;
     } else if (body !== undefined) {
       init.headers["content-type"] = "application/json";
@@ -419,11 +419,8 @@
   // sdk/src/uploads.ts
   var uploads = {
     put: (file, opts = {}) => {
-      const form = new FormData;
-      form.set("file", file);
-      if (opts.name)
-        form.set("name", opts.name);
-      return call("POST", "/api/v1/uploads", form);
+      const name = opts.name ?? (file instanceof File ? file.name : "");
+      return call("POST", `/api/v1/uploads${name ? `?name=${encodeURIComponent(name)}` : ""}`, file);
     },
     list: () => call("GET", "/api/v1/uploads"),
     delete: (name) => call("DELETE", `/api/v1/uploads/${encodeURIComponent(name)}`)
